@@ -5,6 +5,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2422,6 +2423,70 @@ def test_other_apps_are_watched_only_while_the_setting_is_on_and_speech_is_queue
 
     queued.unlink()
     assert not engine._should_watch_other_audio()
+
+
+def _held_speechicle(engine, tmp_path: Path):
+    configure_runtime(engine, tmp_path)
+    engine.SIGNAL_TICK = 0.001
+    held = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    held.write_text("Held", encoding="utf-8")
+    state = engine.State()
+    engine._record_claim(state, held)
+    return state
+
+
+def test_next_speechicle_waits_until_the_user_has_stopped_dictating_for_a_moment(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_dictating_hold")
+    state = _held_speechicle(engine, tmp_path)
+    engine.DICTATION_QUIET_S = 0.3
+    # The dictation app's last refresh, as when a take has just ended
+    engine.DICTATING.touch()
+    last_refresh = engine.DICTATING.stat().st_mtime
+
+    assert engine.gap_wait(0.0, queue.Queue(), state) is None
+
+    assert time.time() - last_refresh >= engine.DICTATION_QUIET_S
+    assert not state.waiting_for_quiet
+    log = engine.LOG.read_text(encoding="utf-8")
+    assert "waiting for the user to finish dictating" in log
+    assert "quiet; speaking after" in log
+
+
+@pytest.mark.parametrize("signal", ["stale", "missing"])
+def test_a_stale_or_missing_dictation_signal_does_not_hold_speech(
+    tmp_path: Path, signal: str
+) -> None:
+    engine = load_engine(f"super_speech_engine_dictating_{signal}")
+    state = _held_speechicle(engine, tmp_path)
+    if signal == "stale":
+        # A dictation app that died mid-take stopped refreshing a while ago
+        engine.DICTATING.touch()
+        old = time.time() - engine.DICTATION_QUIET_S - 1
+        os.utime(engine.DICTATING, (old, old))
+
+    assert engine.gap_wait(0.0, queue.Queue(), state) is None
+
+    log = engine.LOG.read_text(encoding="utf-8") if engine.LOG.exists() else ""
+    assert "WAIT_FOR_QUIET" not in log
+
+
+def test_a_dictation_signal_that_never_lapses_holds_speech_only_up_to_a_limit(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_dictating_limit")
+    state = _held_speechicle(engine, tmp_path)
+    engine.DICTATION_WAIT_MAX_S = 0.05
+    engine.DICTATING.touch()
+
+    assert engine.gap_wait(0.0, queue.Queue(), state) is None
+
+    assert not state.waiting_for_quiet
+    assert (
+        "still waiting for the user to finish dictating after 0s; speaking anyway"
+        in engine.LOG.read_text(encoding="utf-8")
+    )
 
 
 class FinishingStream:

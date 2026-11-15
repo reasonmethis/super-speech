@@ -184,6 +184,19 @@ at once. The engine's own speech never counts, so a short gap between its
 pieces does not make it wait. Stop during this wait still lets the Speechicle
 finish, as it does during playback.
 
+### Waiting while the user dictates
+
+A local dictation app can hold speech while the user talks to it. While a
+dictation is being recorded, the app touches `dictating.alive` in the runtime
+folder at least every second. The same wait, before each Speechicle and each
+later piece, also holds while that file was touched under five seconds ago.
+So speech starts five seconds after the dictation ends. A dictation app that
+crashes stops touching the file, and the hold ends five seconds later. No
+setting turns this on; only a dictation app writes the file, on any platform.
+Current shows "Waiting for quiet" meanwhile. The wait gives up after 10
+minutes, so a signal that never ends cannot hold speech forever.
+WhisperPilot writes this file.
+
 ## Voice models
 
 Kokoro loads at startup. `SpeechSynthesizer` delegates Kokoro voices to it and

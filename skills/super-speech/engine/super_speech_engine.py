@@ -127,6 +127,8 @@ MICROPHONE_MUTE_RECORD = BASE / "microphone-mute.json"
 # The desktop app creates this file when the user wants speech to wait for
 # other apps to go quiet (see other_audio.py)
 WAIT_FOR_QUIET = BASE / "WAIT_FOR_QUIET"
+# A local dictation app touches this while the user dictates (see `user_is_dictating`)
+DICTATING = BASE / "dictating.alive"
 # When speech was audible, for local apps that must ignore it (see audibility.py)
 AUDIBLE_SPANS = BASE / "audible-spans.json"
 HEARTBEAT = BASE / "engine.alive"
@@ -165,6 +167,11 @@ SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
 # Endless sound, such as music, must not hold speech forever
 QUIET_WAIT_MAX_S = 60.0
+# Speech starts only after the user has stopped dictating for this long. A
+# dictation app that dies stops refreshing its file, so its signal lapses too
+DICTATION_QUIET_S = 5.0
+# A dictation signal that never lapses must not hold speech forever
+DICTATION_WAIT_MAX_S = 600.0
 BUFFER_MAX = 8        # pieces of pre-rendered audio the worker may bank ahead
 HISTORY_LIMIT = 50    # recent spoken entries published to desktop clients
 history_limit = HISTORY_LIMIT
@@ -2574,8 +2581,9 @@ def gap_wait(
 ) -> str | None:
     """Wait before a Speechicle without counting time spent paused.
 
-    The wait lasts `seconds`, then, while the user's setting asks for it,
-    continues until other apps have been quiet for a moment.
+    The wait lasts `seconds`, then continues while the user is dictating and,
+    while the user's setting asks for it, until other apps have been quiet for
+    a moment.
     """
     try:
         ordered_queue = queue_files_in_order()
@@ -2625,21 +2633,35 @@ def gap_wait(
             publish_status(st, force=True)
 
 
+def user_is_dictating() -> bool:
+    """Whether a dictation app touched `DICTATING` under `DICTATION_QUIET_S` ago."""
+    try:
+        return time.time() - DICTATING.stat().st_mtime < DICTATION_QUIET_S
+    except OSError:
+        return False
+
+
 def _hold_for_quiet(st: State, held_chunk_name: str | None, waited: float) -> bool:
-    """Return whether the next Speechicle should keep waiting for other apps."""
-    other_audio = other_audio_monitor is not None and other_audio_monitor.should_wait()
-    if other_audio and waited < QUIET_WAIT_MAX_S:
+    """Return whether the next Speechicle should keep waiting for the user to
+    finish dictating or for other apps to go quiet."""
+    if user_is_dictating():
+        reason, limit = "the user to finish dictating", DICTATION_WAIT_MAX_S
+    elif other_audio_monitor is not None and other_audio_monitor.should_wait():
+        reason, limit = "other apps to be quiet", QUIET_WAIT_MAX_S
+    else:
+        reason, limit = None, 0.0
+    if reason is not None and waited < limit:
         if not st.waiting_for_quiet:
             st.waiting_for_quiet = True
-            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for other apps to be quiet")
+            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
             publish_status(st, force=True)
         return True
     if st.waiting_for_quiet:
         log(
             f"WAIT_FOR_QUIET {held_chunk_name}: "
             + (
-                f"still not quiet after {waited:.0f}s; speaking anyway"
-                if other_audio
+                f"still waiting for {reason} after {waited:.0f}s; speaking anyway"
+                if reason is not None
                 else f"quiet; speaking after {waited:.1f}s"
             )
         )
@@ -2663,8 +2685,9 @@ def play_one(
     """Play one rendered piece while honoring pause and control signals.
 
     With `hold_for_quiet`, the piece first waits, as `gap_wait` does before a
-    Speechicle, until other apps are quiet. Pieces after a Speechicle's first
-    need this because another app may start speaking in the gap between them.
+    Speechicle, until the user stops dictating and other apps are quiet.
+    Pieces after a Speechicle's first need this because either may start in
+    the gap between them.
     """
     global _prev_audio_end
     if st.stop.is_set():

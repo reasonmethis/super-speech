@@ -43,6 +43,7 @@ def configure_runtime(
     engine.MICROPHONE_MUTE_RECORD = tmp_path / "microphone-mute.json"
     engine.AUDIBLE_SPANS = tmp_path / "audible-spans.json"
     engine.WAIT_FOR_QUIET = tmp_path / "WAIT_FOR_QUIET"
+    engine.DICTATING = tmp_path / "dictating.alive"
     engine.HEARTBEAT = tmp_path / "engine.alive"
     engine.STATUS = tmp_path / "status.json"
     engine.STATUS_FAILURE = tmp_path / "status.failed"
