@@ -2542,6 +2542,84 @@ class FinishingStream:
         pass
 
 
+def test_a_long_dictation_does_not_use_up_the_wait_for_other_apps(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_dictating_separate_clocks")
+    state = _held_speechicle(engine, tmp_path)
+    engine.QUIET_WAIT_MAX_S = 0.5
+    engine.DICTATING.touch()
+    loud_until: list[float] = []
+
+    class LoudAfterTheTake:
+        def should_wait(self) -> bool:
+            return bool(loud_until) and time.monotonic() < loud_until[0]
+
+    engine.other_audio_monitor = LoudAfterTheTake()
+
+    def dictation_app() -> None:
+        # Dictates for longer than the other-apps limit, then another app talks
+        deadline = time.monotonic() + 0.7
+        while time.monotonic() < deadline:
+            engine.DICTATING.touch()
+            time.sleep(0.02)
+        loud_until.append(time.monotonic() + 0.2)
+        engine.DICTATING.unlink()
+
+    app = threading.Thread(target=dictation_app)
+    app.start()
+    assert engine.gap_wait(0.0, queue.Queue(), state) is None
+    released = time.monotonic()
+    app.join()
+
+    assert released >= loud_until[0]
+    log = engine.LOG.read_text(encoding="utf-8")
+    assert "waiting for other apps to be quiet" in log
+    assert "speaking anyway" not in log
+
+
+def test_a_later_piece_held_for_dictation_is_not_shown_waiting_once_it_plays(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_dictating_piece_status")
+    configure_runtime(engine, tmp_path)
+    engine.SIGNAL_TICK = 0.001
+    path = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    path.write_text("Two pieces", encoding="utf-8")
+    state = engine.State()
+    set_current(engine, state, path)
+    engine.DICTATING.touch()
+    threading.Timer(0.1, engine.DICTATING.unlink).start()
+    shown_waiting_while_playing: list[bool] = []
+    publish = engine.publish_status
+
+    def record(st, *args, **kwargs):
+        if FinishingStream.started:
+            shown_waiting_while_playing.append(st.waiting_for_quiet)
+        return publish(st, *args, **kwargs)
+
+    engine.publish_status = record
+    FinishingStream.started = []
+    sounddevice = SimpleNamespace(CallbackStop=CallbackStop, OutputStream=FinishingStream)
+
+    outcome = engine.play_one(
+        sounddevice,
+        path,
+        np.ones(4, dtype=np.float32),
+        1000,
+        "piece",
+        queue.Queue(),
+        state,
+        hold_for_quiet=True,
+    )
+
+    assert outcome == "done"
+    assert "waiting for the user to finish dictating" in engine.LOG.read_text(
+        encoding="utf-8"
+    )
+    assert shown_waiting_while_playing and not any(shown_waiting_while_playing)
+
+
 @pytest.mark.parametrize("hold_for_quiet", [True, False])
 def test_a_later_piece_waits_for_other_apps_only_when_asked(
     tmp_path: Path, hold_for_quiet: bool

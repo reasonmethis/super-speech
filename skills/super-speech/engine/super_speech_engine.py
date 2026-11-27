@@ -1584,7 +1584,7 @@ class State:
         self.read_failures: dict[str, float] = {}
         self.stop = threading.Event()    # tell the worker to exit
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
-        self.waiting_for_quiet = False   # Current is held until other apps go quiet
+        self.waiting_for_quiet = False   # Current is held for dictation or other apps
         self.timeline_revision = timeline_revision
         self.timeline_fingerprint = timeline_fingerprint
 
@@ -2594,10 +2594,13 @@ def gap_wait(
         return "fatal"
     held_chunk_name = ordered_queue[0].name if ordered_queue else None
     remaining = seconds
-    waited_for_quiet = 0.0
+    waited: dict[str, float] = {}
+    holding: str | None = None
     last_tick = time.monotonic()
     try:
-        while remaining > 0 or _hold_for_quiet(st, held_chunk_name, waited_for_quiet):
+        while remaining > 0 or (
+            holding := _hold_for_quiet(st, held_chunk_name, waited)
+        ) is not None:
             if st.stop.is_set():
                 return "fatal"
             consume_continue(st)
@@ -2620,8 +2623,8 @@ def gap_wait(
                 return "skip"
             now = time.monotonic()
             if not playback_control.pause_requested():
-                if st.waiting_for_quiet:
-                    waited_for_quiet += now - last_tick
+                if holding is not None:
+                    waited[holding] = waited.get(holding, 0.0) + now - last_tick
                 else:
                     remaining -= now - last_tick
             publish_status(st)
@@ -2642,31 +2645,38 @@ def user_is_dictating() -> bool:
         return False
 
 
-def _hold_for_quiet(st: State, held_chunk_name: str | None, waited: float) -> bool:
-    """Return whether the next Speechicle should keep waiting for the user to
-    finish dictating or for other apps to go quiet."""
+def _hold_for_quiet(
+    st: State, held_chunk_name: str | None, waited: dict[str, float]
+) -> str | None:
+    """Return what the next Speechicle should keep waiting for, the user to
+    finish dictating or other apps to go quiet, or None to speak.
+
+    `waited` holds the unpaused seconds spent on each reason, so time spent on
+    one never uses up the other's limit."""
     if user_is_dictating():
         reason, limit = "the user to finish dictating", DICTATION_WAIT_MAX_S
     elif other_audio_monitor is not None and other_audio_monitor.should_wait():
         reason, limit = "other apps to be quiet", QUIET_WAIT_MAX_S
     else:
         reason, limit = None, 0.0
-    if reason is not None and waited < limit:
+    if reason is not None and waited.get(reason, 0.0) < limit:
+        if reason not in waited:
+            waited[reason] = 0.0
+            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
         if not st.waiting_for_quiet:
             st.waiting_for_quiet = True
-            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
             publish_status(st, force=True)
-        return True
+        return reason
     if st.waiting_for_quiet:
         log(
             f"WAIT_FOR_QUIET {held_chunk_name}: "
             + (
-                f"still waiting for {reason} after {waited:.0f}s; speaking anyway"
+                f"still waiting for {reason} after {waited[reason]:.0f}s; speaking anyway"
                 if reason is not None
-                else f"quiet; speaking after {waited:.1f}s"
+                else f"quiet; speaking after {sum(waited.values()):.1f}s"
             )
         )
-    return False
+    return None
 
 
 _prev_audio_end: float | None = None
@@ -2707,16 +2717,19 @@ def play_one(
 
     stream = None
     t0 = 0.0
-    waited_for_quiet = 0.0
+    waited: dict[str, float] = {}
+    holding: str | None = None
     last_tick = time.monotonic()
     last_position = playback.position
     last_progress = last_tick
     stalled = False
     try:
         while True:
-            if stream is None and not (
-                hold_for_quiet and _hold_for_quiet(st, path.name, waited_for_quiet)
-            ):
+            if stream is None and hold_for_quiet:
+                holding = _hold_for_quiet(st, path.name, waited)
+            if stream is None and holding is None:
+                # The status published below must not still say the piece waits
+                st.waiting_for_quiet = False
                 playback_control.attach(playback)
                 t0 = time.time()
                 stream = sd.OutputStream(
@@ -2776,7 +2789,7 @@ def play_one(
             if stream is None:
                 # Like `gap_wait`, time spent paused does not count toward the limit
                 if not paused:
-                    waited_for_quiet += now - last_tick
+                    waited[holding] = waited.get(holding, 0.0) + now - last_tick
                 last_tick = now
             elif playback.paused or position != last_position:
                 last_position = position

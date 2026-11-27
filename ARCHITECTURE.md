@@ -137,8 +137,9 @@ Each snapshot contains:
 - A timeline revision that increases when visible identity, order, voice, or
   source label, inbox availability, or History count changes
 - The current piece number and its Unicode text offsets
-- `waiting_for_quiet: true` while Current waits for other apps to go quiet.
-  The field is absent otherwise, so older readers still accept the snapshot
+- `waiting_for_quiet: true` while Current waits for other apps to go quiet
+  or for the user to finish dictating, and not once its audio plays. The
+  field is absent otherwise, so older readers still accept the snapshot
 
 For historical protocol compatibility, JSON `current` contains Current while
 JSON `queue` contains Waiting only. The conceptual Queue is both fields
@@ -196,6 +197,9 @@ crashes cannot remove the file, so a file left untouched for two seconds counts
 as removed. No setting turns this on; only a dictation app writes the file, on
 any platform. Current shows "Waiting for quiet" meanwhile. The wait gives up
 after 10 minutes, so a signal that never ends cannot hold speech forever.
+Each reason keeps its own clock, so a long dictation does not use up the
+60 seconds speech may wait for other apps afterwards. A row the user picks to
+play skips the wait before its first piece, as it does for other apps.
 WhisperPilot writes this file.
 
 ## Voice models
