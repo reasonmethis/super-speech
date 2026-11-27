@@ -2435,23 +2435,54 @@ def _held_speechicle(engine, tmp_path: Path):
     return state
 
 
-def test_next_speechicle_waits_until_the_user_has_stopped_dictating_for_a_moment(
+def test_next_speechicle_speaks_as_soon_as_the_dictation_mark_is_removed(
     tmp_path: Path,
 ) -> None:
     engine = load_engine("super_speech_engine_dictating_hold")
     state = _held_speechicle(engine, tmp_path)
-    engine.DICTATION_QUIET_S = 0.3
-    # The dictation app's last refresh, as when a take has just ended
+    engine.DICTATING.touch()
+    removed_at: list[float] = []
+
+    def dictation_app() -> None:
+        # A take in progress keeps the mark fresh, then ends by removing it
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            engine.DICTATING.touch()
+            time.sleep(0.02)
+        engine.DICTATING.unlink()
+        removed_at.append(time.monotonic())
+
+    app = threading.Thread(target=dictation_app)
+    app.start()
+    assert engine.gap_wait(0.0, queue.Queue(), state) is None
+    released = time.monotonic()
+    app.join()
+
+    # Held for the whole take, then released by the removal well before the
+    # last touch could have gone stale
+    assert removed_at and removed_at[0] <= released
+    assert released - removed_at[0] < engine.DICTATION_STALE_S / 4
+    assert not state.waiting_for_quiet
+    log = engine.LOG.read_text(encoding="utf-8")
+    assert "waiting for the user to finish dictating" in log
+    assert "quiet; speaking after" in log
+
+
+def test_a_mark_that_stops_being_refreshed_releases_speech_once_stale(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_dictating_crash")
+    state = _held_speechicle(engine, tmp_path)
+    engine.DICTATION_STALE_S = 0.3
+    # The dictation app's last refresh before it crashed mid-take
     engine.DICTATING.touch()
     last_refresh = engine.DICTATING.stat().st_mtime
 
     assert engine.gap_wait(0.0, queue.Queue(), state) is None
 
-    assert time.time() - last_refresh >= engine.DICTATION_QUIET_S
-    assert not state.waiting_for_quiet
-    log = engine.LOG.read_text(encoding="utf-8")
-    assert "waiting for the user to finish dictating" in log
-    assert "quiet; speaking after" in log
+    assert engine.DICTATING.exists()
+    assert time.time() - last_refresh >= engine.DICTATION_STALE_S
+    assert "quiet; speaking after" in engine.LOG.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("signal", ["stale", "missing"])
@@ -2463,7 +2494,7 @@ def test_a_stale_or_missing_dictation_signal_does_not_hold_speech(
     if signal == "stale":
         # A dictation app that died mid-take stopped refreshing a while ago
         engine.DICTATING.touch()
-        old = time.time() - engine.DICTATION_QUIET_S - 1
+        old = time.time() - engine.DICTATION_STALE_S - 1
         os.utime(engine.DICTATING, (old, old))
 
     assert engine.gap_wait(0.0, queue.Queue(), state) is None

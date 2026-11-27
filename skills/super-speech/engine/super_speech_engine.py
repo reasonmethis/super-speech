@@ -127,7 +127,8 @@ MICROPHONE_MUTE_RECORD = BASE / "microphone-mute.json"
 # The desktop app creates this file when the user wants speech to wait for
 # other apps to go quiet (see other_audio.py)
 WAIT_FOR_QUIET = BASE / "WAIT_FOR_QUIET"
-# A local dictation app touches this while the user dictates (see `user_is_dictating`)
+# A local dictation app keeps this touched while the user dictates and removes it
+# when the take ends (see `user_is_dictating`)
 DICTATING = BASE / "dictating.alive"
 # When speech was audible, for local apps that must ignore it (see audibility.py)
 AUDIBLE_SPANS = BASE / "audible-spans.json"
@@ -167,9 +168,9 @@ SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
 # Endless sound, such as music, must not hold speech forever
 QUIET_WAIT_MAX_S = 60.0
-# Speech starts only after the user has stopped dictating for this long. A
-# dictation app that dies stops refreshing its file, so its signal lapses too
-DICTATION_QUIET_S = 5.0
+# A dictation app that dies cannot remove its file, so a file left untouched
+# this long counts as removed
+DICTATION_STALE_S = 2.0
 # A dictation signal that never lapses must not hold speech forever
 DICTATION_WAIT_MAX_S = 600.0
 BUFFER_MAX = 8        # pieces of pre-rendered audio the worker may bank ahead
@@ -2634,9 +2635,9 @@ def gap_wait(
 
 
 def user_is_dictating() -> bool:
-    """Whether a dictation app touched `DICTATING` under `DICTATION_QUIET_S` ago."""
+    """Whether `DICTATING` exists and was touched under `DICTATION_STALE_S` ago."""
     try:
-        return time.time() - DICTATING.stat().st_mtime < DICTATION_QUIET_S
+        return time.time() - DICTATING.stat().st_mtime < DICTATION_STALE_S
     except OSError:
         return False
 

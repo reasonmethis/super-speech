@@ -187,14 +187,15 @@ finish, as it does during playback.
 ### Waiting while the user dictates
 
 A local dictation app can hold speech while the user talks to it. While a
-dictation is being recorded, the app touches `dictating.alive` in the runtime
-folder at least every second. The same wait, before each Speechicle and each
-later piece, also holds while that file was touched under five seconds ago.
-So speech starts five seconds after the dictation ends. A dictation app that
-crashes stops touching the file, and the hold ends five seconds later. No
-setting turns this on; only a dictation app writes the file, on any platform.
-Current shows "Waiting for quiet" meanwhile. The wait gives up after 10
-minutes, so a signal that never ends cannot hold speech forever.
+dictation is being recorded, the app keeps touching `dictating.alive` in the
+runtime folder, and it removes the file as soon as the recording ends. The
+same wait, before each Speechicle and each later piece, also holds while that
+file exists and was touched under two seconds ago. So speech starts as soon as
+the recording ends, not when the text has been pasted. A dictation app that
+crashes cannot remove the file, so a file left untouched for two seconds counts
+as removed. No setting turns this on; only a dictation app writes the file, on
+any platform. Current shows "Waiting for quiet" meanwhile. The wait gives up
+after 10 minutes, so a signal that never ends cannot hold speech forever.
 WhisperPilot writes this file.
 
 ## Voice models
