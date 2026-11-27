@@ -127,6 +127,9 @@ MICROPHONE_MUTE_RECORD = BASE / "microphone-mute.json"
 # The desktop app creates this file when the user wants speech to wait for
 # other apps to go quiet (see other_audio.py)
 WAIT_FOR_QUIET = BASE / "WAIT_FOR_QUIET"
+# A local dictation app keeps this touched while the user dictates and removes it
+# when the take ends (see `user_is_dictating`)
+DICTATING = BASE / "dictating.alive"
 # When speech was audible, for local apps that must ignore it (see audibility.py)
 AUDIBLE_SPANS = BASE / "audible-spans.json"
 HEARTBEAT = BASE / "engine.alive"
@@ -165,6 +168,11 @@ SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
 # Endless sound, such as music, must not hold speech forever
 QUIET_WAIT_MAX_S = 60.0
+# A dictation app that dies cannot remove its file, so a file left untouched
+# this long counts as removed
+DICTATION_STALE_S = 2.0
+# A dictation signal that never lapses must not hold speech forever
+DICTATION_WAIT_MAX_S = 600.0
 BUFFER_MAX = 8        # pieces of pre-rendered audio the worker may bank ahead
 HISTORY_LIMIT = 50    # recent spoken entries published to desktop clients
 history_limit = HISTORY_LIMIT
@@ -1576,7 +1584,7 @@ class State:
         self.read_failures: dict[str, float] = {}
         self.stop = threading.Event()    # tell the worker to exit
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
-        self.waiting_for_quiet = False   # Current is held until other apps go quiet
+        self.waiting_for_quiet = False   # Current is held for dictation or other apps
         self.timeline_revision = timeline_revision
         self.timeline_fingerprint = timeline_fingerprint
 
@@ -2574,8 +2582,9 @@ def gap_wait(
 ) -> str | None:
     """Wait before a Speechicle without counting time spent paused.
 
-    The wait lasts `seconds`, then, while the user's setting asks for it,
-    continues until other apps have been quiet for a moment.
+    The wait lasts `seconds`, then continues while the user is dictating and,
+    while the user's setting asks for it, until other apps have been quiet for
+    a moment.
     """
     try:
         ordered_queue = queue_files_in_order()
@@ -2585,10 +2594,13 @@ def gap_wait(
         return "fatal"
     held_chunk_name = ordered_queue[0].name if ordered_queue else None
     remaining = seconds
-    waited_for_quiet = 0.0
+    waited: dict[str, float] = {}
+    holding: str | None = None
     last_tick = time.monotonic()
     try:
-        while remaining > 0 or _hold_for_quiet(st, held_chunk_name, waited_for_quiet):
+        while remaining > 0 or (
+            holding := _hold_for_quiet(st, held_chunk_name, waited)
+        ) is not None:
             if st.stop.is_set():
                 return "fatal"
             consume_continue(st)
@@ -2611,8 +2623,8 @@ def gap_wait(
                 return "skip"
             now = time.monotonic()
             if not playback_control.pause_requested():
-                if st.waiting_for_quiet:
-                    waited_for_quiet += now - last_tick
+                if holding is not None:
+                    waited[holding] = waited.get(holding, 0.0) + now - last_tick
                 else:
                     remaining -= now - last_tick
             publish_status(st)
@@ -2625,25 +2637,46 @@ def gap_wait(
             publish_status(st, force=True)
 
 
-def _hold_for_quiet(st: State, held_chunk_name: str | None, waited: float) -> bool:
-    """Return whether the next Speechicle should keep waiting for other apps."""
-    other_audio = other_audio_monitor is not None and other_audio_monitor.should_wait()
-    if other_audio and waited < QUIET_WAIT_MAX_S:
+def user_is_dictating() -> bool:
+    """Whether `DICTATING` exists and was touched under `DICTATION_STALE_S` ago."""
+    try:
+        return time.time() - DICTATING.stat().st_mtime < DICTATION_STALE_S
+    except OSError:
+        return False
+
+
+def _hold_for_quiet(
+    st: State, held_chunk_name: str | None, waited: dict[str, float]
+) -> str | None:
+    """Return what the next Speechicle should keep waiting for, the user to
+    finish dictating or other apps to go quiet, or None to speak.
+
+    `waited` holds the unpaused seconds spent on each reason, so time spent on
+    one never uses up the other's limit."""
+    if user_is_dictating():
+        reason, limit = "the user to finish dictating", DICTATION_WAIT_MAX_S
+    elif other_audio_monitor is not None and other_audio_monitor.should_wait():
+        reason, limit = "other apps to be quiet", QUIET_WAIT_MAX_S
+    else:
+        reason, limit = None, 0.0
+    if reason is not None and waited.get(reason, 0.0) < limit:
+        if reason not in waited:
+            waited[reason] = 0.0
+            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
         if not st.waiting_for_quiet:
             st.waiting_for_quiet = True
-            log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for other apps to be quiet")
             publish_status(st, force=True)
-        return True
+        return reason
     if st.waiting_for_quiet:
         log(
             f"WAIT_FOR_QUIET {held_chunk_name}: "
             + (
-                f"still not quiet after {waited:.0f}s; speaking anyway"
-                if other_audio
-                else f"quiet; speaking after {waited:.1f}s"
+                f"still waiting for {reason} after {waited[reason]:.0f}s; speaking anyway"
+                if reason is not None
+                else f"quiet; speaking after {sum(waited.values()):.1f}s"
             )
         )
-    return False
+    return None
 
 
 _prev_audio_end: float | None = None
@@ -2663,8 +2696,9 @@ def play_one(
     """Play one rendered piece while honoring pause and control signals.
 
     With `hold_for_quiet`, the piece first waits, as `gap_wait` does before a
-    Speechicle, until other apps are quiet. Pieces after a Speechicle's first
-    need this because another app may start speaking in the gap between them.
+    Speechicle, until the user stops dictating and other apps are quiet.
+    Pieces after a Speechicle's first need this because either may start in
+    the gap between them.
     """
     global _prev_audio_end
     if st.stop.is_set():
@@ -2683,16 +2717,19 @@ def play_one(
 
     stream = None
     t0 = 0.0
-    waited_for_quiet = 0.0
+    waited: dict[str, float] = {}
+    holding: str | None = None
     last_tick = time.monotonic()
     last_position = playback.position
     last_progress = last_tick
     stalled = False
     try:
         while True:
-            if stream is None and not (
-                hold_for_quiet and _hold_for_quiet(st, path.name, waited_for_quiet)
-            ):
+            if stream is None and hold_for_quiet:
+                holding = _hold_for_quiet(st, path.name, waited)
+            if stream is None and holding is None:
+                # The status published below must not still say the piece waits
+                st.waiting_for_quiet = False
                 playback_control.attach(playback)
                 t0 = time.time()
                 stream = sd.OutputStream(
@@ -2752,7 +2789,7 @@ def play_one(
             if stream is None:
                 # Like `gap_wait`, time spent paused does not count toward the limit
                 if not paused:
-                    waited_for_quiet += now - last_tick
+                    waited[holding] = waited.get(holding, 0.0) + now - last_tick
                 last_tick = now
             elif playback.paused or position != last_position:
                 last_position = position
