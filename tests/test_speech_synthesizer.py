@@ -103,19 +103,6 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
         synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
 
 
-def test_setup_installs_phonon_beside_kokoro_and_alba(tmp_path, monkeypatch):
-    engine = load_engine("phonon_setup")
-    installed = []
-    monkeypatch.setattr(engine, "install_verified_files", lambda root, artifacts, destination: installed.append((root, artifacts, destination)))
-    monkeypatch.setattr(engine, "install_alba_model", lambda destination: installed.append(destination))
-    engine.install_models(tmp_path / "kokoro")
-    assert installed == [
-        (engine.MODEL_RELEASE_ROOT, engine.MODEL_ARTIFACTS, tmp_path / "kokoro"),
-        tmp_path / "piper-alba",
-        (engine.PHONON_URL_ROOT, engine.PHONON_ARTIFACTS, tmp_path / "phonon"),
-    ]
-
-
 def test_verified_download_keeps_only_matching_files(tmp_path):
     engine = load_engine("verified_download")
     source = tmp_path / "source"

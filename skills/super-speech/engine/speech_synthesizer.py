@@ -6,7 +6,6 @@ import base64
 import ctypes
 import hashlib
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -38,9 +37,11 @@ PHONON_DIRECTORY = "phonon"
 # The Windows x64 runtime is built for AVX2 and would end the whole engine on
 # an older processor, so such a machine refuses the voice instead
 PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
+# This process's own architecture is read from its environment, because
+# platform.machine() asks WMI and slows every engine command by up to a second
 PHONON_VOICE_AVAILABLE = (
     sys.platform != "win32"
-    or platform.machine().lower() not in ("amd64", "x86_64")
+    or os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64"
     or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
 )
 # Two threads render faster than all eight cores of the test machine at half
@@ -158,8 +159,9 @@ class SpeechSynthesizer:
     def create(
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
-        # Also guards stored speech that skipped the queue checks: loading
-        # Phonon without AVX2 would end the whole engine, not just this piece
+        # The queue checks normally stop these first. This catches the case
+        # where the engine could not list Kokoro's voices and so checks none:
+        # loading Phonon without AVX2 would end the whole engine
         if voice in UNAVAILABLE_VOICES:
             raise RuntimeError(UNAVAILABLE_VOICES[voice])
         if voice == WINDOWS_VOICE:
@@ -197,8 +199,8 @@ class SpeechSynthesizer:
         if self.phonon is None:
             import ptts
 
-            # The thread pool is sized once, by the first model load. Phonon
-            # has no speed control, and the engine always requests speed 1.0
+            # Before loading: the first load sizes the thread pool for good.
+            # Phonon has no speed control; the engine always requests 1.0
             ptts.set_num_threads(PHONON_THREADS)
             self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
         rate = self.phonon.sample_rate
