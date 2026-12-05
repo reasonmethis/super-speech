@@ -1,7 +1,8 @@
 # Super Speech
 
-Super Speech gives AI coding agents private voice replies. Kokoro and Piper speech
-synthesis runs on the user's computer, without an API key or per-word bill.
+Super Speech gives AI coding agents private voice replies. Kokoro, Piper, and
+Phonon speech synthesis runs on the user's computer, without an API key or
+per-word bill.
 
 One agent reply becomes one Speechicle. A Speechicle stays one row and one
 replay target even though the engine prepares it in smaller pieces. Queue
@@ -59,6 +60,10 @@ same Queue and playback implementation.
 - Alba is the Scottish female Piper voice also used in WhisperPilot. Its model
   loads on first use and stays available for subsequent speech. Kokoro voices
   remain available; switching voices does not change pause or replay behavior
+- Phonon is Gradium's Phonon 31m model with its stock voice, the voice
+  WhisperPilot speaks with by default. It renders faster and with less CPU than
+  Kokoro. It loads beside Kokoro on first use and stays loaded, adding about
+  150 to 200 MB. On Windows it needs a processor with AVX2
 - On Windows, the Windows voice uses the operating system's built-in speech.
   It needs far less CPU than Kokoro, so it suits a busy computer. It speaks with
   the default voice set in Control Panel's Text to Speech dialog (`sapi.cpl`)
@@ -118,7 +123,7 @@ startup rules, and code map.
 
 The Electron app and original Super Speech source are MIT licensed. The
 self-contained installer also contains a separate speech engine with
-GPL-licensed phonemization and eSpeak NG components, Apache-2.0 Kokoro model
-files, and other permissively licensed libraries. Read
+GPL-licensed phonemization and eSpeak NG components, Apache-2.0 Kokoro and
+Phonon model files, and other permissively licensed libraries. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before redistributing the
 installer or building a closed-source commercial edition.

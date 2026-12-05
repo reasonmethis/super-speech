@@ -40,14 +40,82 @@ def test_voice_families_share_the_sample_output_contract(monkeypatch):
     assert rate == 24000
 
 
-def test_alba_round_trips_through_storage_and_commands(tmp_path):
-    engine = load_engine("alba_storage")
+@pytest.mark.parametrize("voice", ["piper_alba", "phonon_default", "win_default"])
+def test_non_kokoro_voices_round_trip_through_storage_and_commands(tmp_path, monkeypatch, voice):
+    engine = load_engine(f"{voice}_storage")
     configure_runtime(engine, tmp_path)
     prepare_timeline(engine)
-    item = engine.enqueue_text("Hello", "piper_alba")
-    assert engine.voice_from_name(item.name) == "piper_alba"
-    request = engine.parse_cli_mutation({"type": "play", "id": engine.public_id_for_path(item), "voice": "piper_alba"}, "a" * 24)
-    assert request.voice == "piper_alba"
+    monkeypatch.setattr(engine, "UNAVAILABLE_VOICES", {})
+    item = engine.enqueue_text("Hello", voice, gap_ms=250)
+    assert engine.voice_from_name(item.name) == voice
+    request = engine.parse_cli_mutation({"type": "play", "id": engine.public_id_for_path(item), "voice": voice}, "a" * 24)
+    assert request.voice == voice
+
+
+def test_unavailable_voice_is_refused_with_its_reason(tmp_path, monkeypatch):
+    voice = "phonon_default"
+    engine = load_engine("unavailable_voice")
+    configure_runtime(engine, tmp_path)
+    prepare_timeline(engine)
+    reason = f"{voice} cannot run on this machine"
+    monkeypatch.setattr(engine, "UNAVAILABLE_VOICES", {voice: reason})
+    with pytest.raises(ValueError, match=reason):
+        engine.enqueue_text("Hello", voice)
+    # The running engine knows its voices; the reason still wins over "unknown voice"
+    monkeypatch.setattr(engine, "AVAILABLE_VOICES", {"af_heart"})
+    with pytest.raises(ValueError, match=reason):
+        engine.apply_enqueue_mutation(engine.EnqueueMutation(request_id="a" * 24, text="Hello", voice=voice, source=None, inbox=None))
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {voice: reason})
+    with pytest.raises(RuntimeError, match=reason):
+        SpeechSynthesizer(Mock(), Path("models")).create("Hello", voice=voice, speed=1, lang="en-us")
+
+
+def test_phonon_loads_once_and_renders_samples(monkeypatch):
+    calls = []
+    phonon = Mock(sample_rate=24000)
+    phonon.synth.return_value = np.array([0.1, 0.2], dtype=np.float32)
+
+    def construct(model, **options):
+        calls.append(("load", model, options))
+        return phonon
+
+    fake_ptts = SimpleNamespace(TTS=construct, set_num_threads=lambda count: calls.append(("threads", count)))
+    monkeypatch.setitem(sys.modules, "ptts", fake_ptts)
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
+    synthesizer = SpeechSynthesizer(Mock(), Path("models"))
+    for text in ("First", "Second"):
+        samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
+        np.testing.assert_allclose(samples, [0.1, 0.2])
+        assert rate == 24000
+    # The runtime sizes its thread pool at the first load, so the count must come first
+    assert calls == [
+        ("threads", 2),
+        ("load", str(Path("models") / "phonon"), {"lang": "en", "quant": "q8"}),
+    ]
+    phonon.synth.assert_called_with("Second", voice="default")
+    synthesizer.kokoro.create.assert_not_called()
+    # Text with nothing to say plays no audio instead of failing the Speechicle
+    phonon.synth.side_effect = ValueError("nothing to synthesize: the text is empty")
+    samples, rate = synthesizer.create("👍", voice="phonon_default", speed=1, lang="en-us")
+    assert rate == 24000 and len(samples) == 0
+    phonon.synth.side_effect = ValueError("model failure")
+    with pytest.raises(ValueError, match="model failure"):
+        synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+
+
+def test_verified_download_keeps_only_matching_files(tmp_path):
+    engine = load_engine("verified_download")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "good.bin").write_bytes(b"good")
+    (source / "bad.bin").write_bytes(b"tampered")
+    good_hash = engine.file_hash(source / "good.bin")
+    destination = tmp_path / "models"
+    engine.install_verified_files(source.as_uri(), {"good.bin": good_hash}, destination)
+    assert (destination / "good.bin").read_bytes() == b"good"
+    with pytest.raises(RuntimeError, match="hash mismatch"):
+        engine.install_verified_files(source.as_uri(), {"bad.bin": good_hash}, destination)
+    assert sorted(path.name for path in destination.iterdir()) == ["good.bin"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows built-in speech")
@@ -74,29 +142,6 @@ def test_windows_voice_renders_samples_and_replaces_a_dead_helper():
         if synthesizer.windows.process is not None:
             synthesizer.windows.process.kill()
     synthesizer.kokoro.create.assert_not_called()
-
-
-def test_windows_voice_round_trips_through_storage_and_commands(tmp_path, monkeypatch):
-    engine = load_engine("windows_voice_storage")
-    configure_runtime(engine, tmp_path)
-    prepare_timeline(engine)
-    monkeypatch.setattr(engine, "WINDOWS_VOICE_AVAILABLE", True)
-    item = engine.enqueue_text("Hello", "win_default", gap_ms=250)
-    assert engine.voice_from_name(item.name) == "win_default"
-    request = engine.parse_cli_mutation({"type": "play", "id": engine.public_id_for_path(item), "voice": "win_default"}, "a" * 24)
-    assert request.voice == "win_default"
-
-
-def test_windows_voice_is_refused_clearly_elsewhere(tmp_path, monkeypatch):
-    engine = load_engine("windows_voice_elsewhere")
-    configure_runtime(engine, tmp_path)
-    prepare_timeline(engine)
-    monkeypatch.setattr(engine, "WINDOWS_VOICE_AVAILABLE", False)
-    with pytest.raises(ValueError, match="only on Windows"):
-        engine.enqueue_text("Hello", "win_default")
-    monkeypatch.setattr(speech_synthesizer, "WINDOWS_VOICE_AVAILABLE", False)
-    with pytest.raises(RuntimeError, match="only on Windows"):
-        SpeechSynthesizer(Mock(), Path("models")).create("Hello", voice="win_default", speed=1, lang="en-us")
 
 
 def test_history_request_grows_one_authoritative_view(tmp_path, monkeypatch):

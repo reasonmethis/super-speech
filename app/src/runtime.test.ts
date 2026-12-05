@@ -55,14 +55,14 @@ test("reply destinations deduplicate inboxes without merging distinct agent path
   assert.deepEqual(replyTargets(rows).map(({ id }) => id), [rows[0].id, rows[2].id, rows[3].id]);
 });
 
-test("Alba and Windows work in both new speech and voice-change commands", () => {
-  for (const voice of ["piper_alba", "win_default"]) {
+test("Alba, Phonon, and Windows work in both new speech and voice-change commands", () => {
+  for (const voice of ["piper_alba", "phonon_default", "win_default"]) {
     const enqueue = { type: "enqueue", text: "Hello", voice };
     const play = { type: "play", id: speechicleId(1), voice };
     assert.deepEqual(parseTimelineMutation(enqueue), enqueue);
     assert.deepEqual(parseTimelineMutation(play), play);
   }
-  for (const voice of ["piper_unknown", "win_zira"]) {
+  for (const voice of ["piper_unknown", "phonon_easton", "win_zira"]) {
     assert.equal(parseTimelineMutation({ type: "enqueue", text: "Hello", voice }), null);
   }
 });
@@ -207,7 +207,7 @@ test("an incompatible external engine cannot leave the app loading forever", () 
 });
 
 test("accepts a complete current-version status", () => {
-  assert.equal(ENGINE_STATUS_VERSION, 19);
+  assert.equal(ENGINE_STATUS_VERSION, 20);
   assert.equal(parseEngineStatus(status), status);
 });
 

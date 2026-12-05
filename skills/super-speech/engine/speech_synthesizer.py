@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import urllib.request
@@ -16,6 +18,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import numpy as np
+    import ptts
     import sherpa_onnx
     from kokoro_onnx import Kokoro
     from numpy.typing import NDArray
@@ -29,11 +32,37 @@ ALBA_URL = (
 )
 ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
 
+# Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
+PHONON_VOICE = "phonon_default"
+PHONON_DIRECTORY = "phonon"
+# The Windows x64 runtime is built for x86-64-v3 processors and would end the
+# whole engine on an older one, so such a machine refuses the voice instead.
+# Windows reports only AVX2 of that level's features; processors with AVX2
+# also have the others (FMA, F16C), short of a VM that hides them selectively
+PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
+# Only x64 Python on Windows loads that build. sysconfig reports it without
+# the slow WMI query platform.machine() makes
+PHONON_VOICE_AVAILABLE = (
+    sysconfig.get_platform() != "win-amd64"
+    or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
+)
+# Two threads render faster than all eight cores of the test machine at half
+# the CPU: each step is limited by memory, not computation
+PHONON_THREADS = 2
+
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
 WINDOWS_VOICE = "win_default"
 WINDOWS_VOICE_AVAILABLE = sys.platform == "win32"
-WINDOWS_VOICE_UNAVAILABLE = f"{WINDOWS_VOICE} uses Windows' built-in speech and works only on Windows"
 WINDOWS_SAMPLE_RATE = 22050
+
+# Voices this machine cannot render, each with the reason given when one is requested
+UNAVAILABLE_VOICES: dict[str, str] = {}
+if not WINDOWS_VOICE_AVAILABLE:
+    UNAVAILABLE_VOICES[WINDOWS_VOICE] = (
+        f"{WINDOWS_VOICE} uses Windows' built-in speech and works only on Windows"
+    )
+if not PHONON_VOICE_AVAILABLE:
+    UNAVAILABLE_VOICES[PHONON_VOICE] = f"{PHONON_VOICE} needs a processor with AVX2 on Windows"
 # Reads one base64 UTF-8 line per request and answers with one base64 line of
 # 16-bit mono PCM. Any error ends the helper, so a failed request never looks
 # like silence.
@@ -82,8 +111,6 @@ class WindowsSpeech:
     def generate(self, text: str) -> tuple[NDArray[np.float32], int]:
         import numpy as np
 
-        if not WINDOWS_VOICE_AVAILABLE:
-            raise RuntimeError(WINDOWS_VOICE_UNAVAILABLE)
         if self.process is None:
             # Windows PowerShell 5.1 ships with Windows and includes System.Speech
             system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -128,14 +155,23 @@ class SpeechSynthesizer:
         self.kokoro = kokoro
         self.models = models
         self.alba: sherpa_onnx.OfflineTts | None = None
+        self.phonon: ptts.TTS | None = None
         self.windows = WindowsSpeech()
 
     def create(
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
+        # Speech already stored with such a voice reaches here only when
+        # Kokoro's voices could not be listed, which turns off the engine's
+        # fallback to the default voice. Loading Phonon without AVX2 would
+        # end the whole engine, so refuse here too
+        if voice in UNAVAILABLE_VOICES:
+            raise RuntimeError(UNAVAILABLE_VOICES[voice])
         if voice == WINDOWS_VOICE:
             # The engine always requests speed 1.0, which is the Windows default rate
             return self.windows.generate(text)
+        if voice == PHONON_VOICE:
+            return self.create_phonon(text)
         if voice != ALBA_VOICE:
             return self.kokoro.create(text, voice=voice, speed=speed, lang=lang)
         if self.alba is None:
@@ -159,3 +195,24 @@ class SpeechSynthesizer:
 
         # Convert sherpa's Python list to the float32 array used by the audio player
         return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
+
+    def create_phonon(self, text: str) -> tuple[NDArray[np.float32], int]:
+        import numpy as np
+
+        if self.phonon is None:
+            import ptts
+
+            # Before loading: the first load sizes the thread pool for good.
+            # Phonon has no speed control; the engine always requests 1.0
+            ptts.set_num_threads(PHONON_THREADS)
+            self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
+        rate = self.phonon.sample_rate
+        try:
+            return self.phonon.synth(text, voice="default"), rate
+        except ValueError as error:
+            # Phonon finds nothing to say in a piece of only emoji or symbols.
+            # Play no audio for that piece rather than failing the Speechicle.
+            # The message text is ptts 0.4.1's; recheck it when the pin changes
+            if "nothing to synthesize" not in str(error):
+                raise
+            return np.zeros(0, dtype=np.float32), rate

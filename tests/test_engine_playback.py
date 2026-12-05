@@ -989,6 +989,27 @@ def test_history_voice_rejection_restores_the_history_boundary(
     assert not list(engine.QUEUE.glob("*.txt"))
 
 
+def test_voice_change_to_an_unavailable_voice_gives_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("super_speech_engine_unavailable_voice_change")
+    configure_runtime(engine, tmp_path)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
+    engine.AVAILABLE_VOICES = {"af_heart"}
+    monkeypatch.setattr(engine, "UNAVAILABLE_VOICES", {"phonon_default": "needs AVX2"})
+    history = [engine.SPOKEN / "001-sp_00000000000000000000000000000001-af_heart-say.txt"]
+    history[0].write_text("Hello", encoding="utf-8")
+    engine.timeline.save_history_order(history)
+
+    request_id = request_mutation(
+        engine, "play", id=speechicle_id(engine, history[0]), voice="phonon_default"
+    )
+    assert engine.process_mutation_requests(queue.Queue(), engine.State()) is None
+    assert rejected_result(engine, request_id)["error"] == "needs AVX2"
+    assert engine.timeline.history_files() == history
+    assert not list(engine.QUEUE.glob("*.txt"))
+
+
 def test_changing_a_waiting_voice_keeps_the_selection_position(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -84,9 +84,10 @@ from super_speech_version import __version__ as ENGINE_VERSION
 from speech_synthesizer import (
     ALBA_DIRECTORY,
     ALBA_VOICE,
+    PHONON_DIRECTORY,
+    PHONON_VOICE,
+    UNAVAILABLE_VOICES,
     WINDOWS_VOICE,
-    WINDOWS_VOICE_AVAILABLE,
-    WINDOWS_VOICE_UNAVAILABLE,
     SpeechSynthesizer,
     install_alba_model,
 )
@@ -160,6 +161,16 @@ MODEL_ARTIFACTS = {
     "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
+PHONON_URL_ROOT = (
+    "https://huggingface.co/gradium/phonon-31m-en/resolve/"
+    "541f5752bc3c79583068bb205bfda5eb39aaa08a"
+)
+PHONON_ARTIFACTS = {
+    "config.json": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+    "tokenizer.json": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+    "model.q8.gguf": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+    "default-voice.safetensors": "f739e8c4c76ee7f92e7c94a82002748c8cd22e99582ac49f7b9b94cd63786e18",
+}
 
 DEFAULT_VOICE = "af_bella"
 AVAILABLE_VOICES: set[str] = set()  # populated in main() once kokoro loads
@@ -180,7 +191,7 @@ SPLIT_CHARS = int(os.environ.get("SUPER_SPEECH_SPLIT_CHARS", "250"))
 
 SILENT = bool(os.environ.get("SUPER_SPEECH_SILENT"))
 
-STATUS_VERSION = 19
+STATUS_VERSION = 20
 STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
@@ -469,9 +480,16 @@ def file_hash(path: Path) -> str:
 
 
 def install_models(destination: Path = MODEL_DIR) -> None:
-    """Download and verify the two model artifacts needed by the engine."""
+    """Download and verify Kokoro, then the other voices' models beside it."""
+    install_verified_files(MODEL_RELEASE_ROOT, MODEL_ARTIFACTS, destination)
+    install_alba_model(destination.parent / ALBA_DIRECTORY)
+    install_verified_files(PHONON_URL_ROOT, PHONON_ARTIFACTS, destination.parent / PHONON_DIRECTORY)
+
+
+def install_verified_files(url_root: str, artifacts: dict[str, str], destination: Path) -> None:
+    """Download each named file once and keep it only if its SHA-256 matches."""
     destination.mkdir(parents=True, exist_ok=True)
-    for name, expected_hash in MODEL_ARTIFACTS.items():
+    for name, expected_hash in artifacts.items():
         target = destination / name
         if target.is_file() and file_hash(target) == expected_hash:
             print(f"verified {target}")
@@ -480,7 +498,7 @@ def install_models(destination: Path = MODEL_DIR) -> None:
         partial = target.with_suffix(f"{target.suffix}.partial")
         partial.unlink(missing_ok=True)
         try:
-            with urllib.request.urlopen(f"{MODEL_RELEASE_ROOT}/{name}") as response:
+            with urllib.request.urlopen(f"{url_root}/{name}", timeout=60) as response:
                 with partial.open("wb") as output:
                     while block := response.read(1024 * 1024):
                         output.write(block)
@@ -494,7 +512,6 @@ def install_models(destination: Path = MODEL_DIR) -> None:
             partial.unlink(missing_ok=True)
             raise
         print(f"installed {target}")
-    install_alba_model(destination.parent / ALBA_DIRECTORY)
 
 
 def public_id_for_path(path: Path) -> str:
@@ -533,8 +550,7 @@ def enqueue_text(
         raise ValueError("speech text cannot be empty")
     if not VOICE_PATTERN.fullmatch(voice):
         raise ValueError(f"invalid speech voice: {voice}")
-    if voice == WINDOWS_VOICE and not WINDOWS_VOICE_AVAILABLE:
-        raise ValueError(WINDOWS_VOICE_UNAVAILABLE)
+    require_available_voice(voice)
     if gap_ms is not None and not 0 <= gap_ms <= 1500:
         raise ValueError("gap must be between 0 and 1500 milliseconds")
     return timeline.reserve(
@@ -602,6 +618,15 @@ def heartbeat(force: bool = False) -> None:
         except Exception:
             pass
         _last_hb = now
+
+
+def require_available_voice(voice: str) -> None:
+    """Refuse a voice this machine cannot render, or one the loaded engine lacks."""
+    if voice in UNAVAILABLE_VOICES:
+        raise ValueError(UNAVAILABLE_VOICES[voice])
+    # Empty outside the engine process, or when Kokoro's voices could not be listed
+    if AVAILABLE_VOICES and voice not in AVAILABLE_VOICES:
+        raise ValueError(f"unknown speech voice: {voice}")
 
 
 def voice_from_name(name: str) -> str:
@@ -2040,10 +2065,8 @@ def apply_play_mutation(
     with st.lock:
         chunk_id = request.id
         requested_voice = request.voice
-        if requested_voice is not None and (
-            AVAILABLE_VOICES and requested_voice not in AVAILABLE_VOICES
-        ):
-            raise ValueError(f"unknown speech voice: {requested_voice}")
+        if requested_voice is not None:
+            require_available_voice(requested_voice)
         try:
             selection = timeline.select(chunk_id, requested_voice)
         except MutationOutcomeUnconfirmed:
@@ -2088,8 +2111,6 @@ def apply_play_mutation(
 
 def apply_enqueue_mutation(request: EnqueueMutation) -> Path:
     """Append text through the same Queue path used by the public CLI."""
-    if AVAILABLE_VOICES and request.voice not in AVAILABLE_VOICES:
-        raise ValueError(f"unknown speech voice: {request.voice}")
     return enqueue_text(
         request.text,
         request.voice,
@@ -2903,9 +2924,9 @@ def run_engine_loop(
         kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
     global AVAILABLE_VOICES
     try:
-        AVAILABLE_VOICES = set(kokoro.get_voices()) | {ALBA_VOICE}
-        if WINDOWS_VOICE_AVAILABLE:
-            AVAILABLE_VOICES.add(WINDOWS_VOICE)
+        AVAILABLE_VOICES = (
+            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE}
+        ) - UNAVAILABLE_VOICES.keys()
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
         AVAILABLE_VOICES = set()
@@ -3325,7 +3346,7 @@ def cli(argv: list[str] | None = None) -> int:
         "--voice",
         default="af_heart",
         type=_normalize_cli_voice,
-        help="voice ID, for example af_heart, piper_alba, or win_default",
+        help="voice ID, for example af_heart, piper_alba, phonon_default, or win_default",
     )
     speak.add_argument("--gap-ms", type=int, help="pre-speech gap from 0 to 1500 ms")
     speak.add_argument("--source", help="short agent or session label")
@@ -3339,7 +3360,7 @@ def cli(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ignore messages already present when listening starts",
     )
-    setup = commands.add_parser("setup", help="download verified Kokoro models")
+    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, and Phonon models")
     setup.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     commands.add_parser("status", help="print the current runtime status")
     commands.add_parser("pause", help="pause at the current audio sample")

@@ -3,3 +3,4 @@ numpy==2.4.6
 onnxruntime==1.26.0
 sounddevice==0.5.5
 sherpa-onnx==1.13.4
+ptts==0.4.1
