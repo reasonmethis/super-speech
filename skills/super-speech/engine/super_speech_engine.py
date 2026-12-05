@@ -550,7 +550,7 @@ def enqueue_text(
         raise ValueError("speech text cannot be empty")
     if not VOICE_PATTERN.fullmatch(voice):
         raise ValueError(f"invalid speech voice: {voice}")
-    require_known_voice(voice)
+    require_available_voice(voice)
     if gap_ms is not None and not 0 <= gap_ms <= 1500:
         raise ValueError("gap must be between 0 and 1500 milliseconds")
     return timeline.reserve(
@@ -620,7 +620,7 @@ def heartbeat(force: bool = False) -> None:
         _last_hb = now
 
 
-def require_known_voice(voice: str) -> None:
+def require_available_voice(voice: str) -> None:
     """Refuse a voice this machine cannot render, or one the loaded engine lacks."""
     if voice in UNAVAILABLE_VOICES:
         raise ValueError(UNAVAILABLE_VOICES[voice])
@@ -2066,7 +2066,7 @@ def apply_play_mutation(
         chunk_id = request.id
         requested_voice = request.voice
         if requested_voice is not None:
-            require_known_voice(requested_voice)
+            require_available_voice(requested_voice)
         try:
             selection = timeline.select(chunk_id, requested_voice)
         except MutationOutcomeUnconfirmed:

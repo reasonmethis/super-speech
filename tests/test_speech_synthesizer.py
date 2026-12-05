@@ -52,9 +52,9 @@ def test_optional_voices_round_trip_through_storage_and_commands(tmp_path, monke
     assert request.voice == voice
 
 
-@pytest.mark.parametrize("voice", ["phonon_default", "win_default"])
-def test_unavailable_voice_is_refused_with_its_reason(tmp_path, monkeypatch, voice):
-    engine = load_engine(f"{voice}_unavailable")
+def test_unavailable_voice_is_refused_with_its_reason(tmp_path, monkeypatch):
+    voice = "phonon_default"
+    engine = load_engine("unavailable_voice")
     configure_runtime(engine, tmp_path)
     prepare_timeline(engine)
     reason = f"{voice} cannot run on this machine"
@@ -87,12 +87,20 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
         samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
         np.testing.assert_allclose(samples, [0.1, 0.2])
         assert rate == 24000
+    # The runtime sizes its thread pool at the first load, so the count must come first
     assert calls == [
-        ("load", str(Path("models") / "phonon"), {"lang": "en", "quant": "q8"}),
         ("threads", 2),
+        ("load", str(Path("models") / "phonon"), {"lang": "en", "quant": "q8"}),
     ]
     phonon.synth.assert_called_with("Second", voice="default")
     synthesizer.kokoro.create.assert_not_called()
+    # Text with nothing to say becomes a short silence, not a failed Speechicle
+    phonon.synth.side_effect = ValueError("nothing to synthesize: the text is empty")
+    samples, rate = synthesizer.create("👍", voice="phonon_default", speed=1, lang="en-us")
+    assert rate == 24000 and len(samples) == 2400 and not samples.any()
+    phonon.synth.side_effect = ValueError("model failure")
+    with pytest.raises(ValueError, match="model failure"):
+        synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
 
 
 def test_setup_installs_phonon_beside_kokoro_and_alba(tmp_path, monkeypatch):

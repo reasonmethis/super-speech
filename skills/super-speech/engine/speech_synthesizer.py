@@ -37,13 +37,14 @@ PHONON_VOICE = "phonon_default"
 PHONON_DIRECTORY = "phonon"
 # The Windows x64 runtime is built for AVX2 and would end the whole engine on
 # an older processor, so such a machine refuses the voice instead
-# (PF_AVX2_INSTRUCTIONS_AVAILABLE is 40)
+PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
 PHONON_VOICE_AVAILABLE = (
     sys.platform != "win32"
     or platform.machine().lower() not in ("amd64", "x86_64")
-    or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+    or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
 )
-# Two threads render as fast as eight: each frame is limited by memory, not CPU
+# Two threads render faster than all eight cores of the test machine at half
+# the CPU: each step is limited by memory, not computation
 PHONON_THREADS = 2
 
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
@@ -157,6 +158,8 @@ class SpeechSynthesizer:
     def create(
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
+        # Also guards stored speech that skipped the queue checks: loading
+        # Phonon without AVX2 would end the whole engine, not just this piece
         if voice in UNAVAILABLE_VOICES:
             raise RuntimeError(UNAVAILABLE_VOICES[voice])
         if voice == WINDOWS_VOICE:
@@ -189,13 +192,22 @@ class SpeechSynthesizer:
         return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
 
     def create_phonon(self, text: str) -> tuple[NDArray[np.float32], int]:
+        import numpy as np
+
         if self.phonon is None:
             import ptts
 
-            # Load Phonon on first use. It has no speed control, and the
-            # engine always requests speed 1.0
-            self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
-            # Only after loading: set before, it changes the audio and no
-            # longer matches WhisperPilot's rendering of the same text
+            # The thread pool is sized once, by the first model load. Phonon
+            # has no speed control, and the engine always requests speed 1.0
             ptts.set_num_threads(PHONON_THREADS)
-        return self.phonon.synth(text, voice="default"), self.phonon.sample_rate
+            self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
+        rate = self.phonon.sample_rate
+        try:
+            return self.phonon.synth(text, voice="default"), rate
+        except ValueError as error:
+            # A piece of only emoji or symbols has nothing to say. Kokoro
+            # returns a short sound for it, so match that instead of ending
+            # the Speechicle; an empty piece would mean the Speechicle ended
+            if "nothing to synthesize" not in str(error):
+                raise
+            return np.zeros(rate // 10, dtype=np.float32), rate

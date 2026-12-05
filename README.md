@@ -63,7 +63,7 @@ same Queue and playback implementation.
 - Phonon is Gradium's Phonon 31m model with its stock voice, the voice
   WhisperPilot speaks with by default. It renders faster and with less CPU than
   Kokoro. It loads beside Kokoro on first use and stays loaded, adding about
-  150 MB. On Windows it needs a processor with AVX2
+  150 to 200 MB. On Windows it needs a processor with AVX2
 - On Windows, the Windows voice uses the operating system's built-in speech.
   It needs far less CPU than Kokoro, so it suits a busy computer. It speaks with
   the default voice set in Control Panel's Text to Speech dialog (`sapi.cpl`)
