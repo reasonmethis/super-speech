@@ -56,7 +56,7 @@ export const VOICE_OPTIONS = [
   ["bm_george", "George", "UK male"],
   ["bm_lewis", "Lewis", "UK male"],
   ["piper_alba", "Alba", "Piper - Scottish female"],
-  ["phonon_default", "Phonon", "Phonon - quick to start"],
+  ["phonon_default", "Phonon", "Phonon - female"],
   ["win_default", "Windows", "Windows built-in voice"],
 ] as const;
 

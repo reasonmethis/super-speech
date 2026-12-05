@@ -84,15 +84,10 @@ from super_speech_version import __version__ as ENGINE_VERSION
 from speech_synthesizer import (
     ALBA_DIRECTORY,
     ALBA_VOICE,
-    PHONON_ARTIFACTS,
     PHONON_DIRECTORY,
-    PHONON_URL_ROOT,
     PHONON_VOICE,
-    PHONON_VOICE_AVAILABLE,
-    PHONON_VOICE_UNAVAILABLE,
+    UNAVAILABLE_VOICES,
     WINDOWS_VOICE,
-    WINDOWS_VOICE_AVAILABLE,
-    WINDOWS_VOICE_UNAVAILABLE,
     SpeechSynthesizer,
     install_alba_model,
 )
@@ -165,6 +160,16 @@ MODEL_RELEASE_ROOT = (
 MODEL_ARTIFACTS = {
     "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+PHONON_URL_ROOT = (
+    "https://huggingface.co/gradium/phonon-31m-en/resolve/"
+    "541f5752bc3c79583068bb205bfda5eb39aaa08a"
+)
+PHONON_ARTIFACTS = {
+    "config.json": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+    "tokenizer.json": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+    "model.q8.gguf": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+    "default-voice.safetensors": "f739e8c4c76ee7f92e7c94a82002748c8cd22e99582ac49f7b9b94cd63786e18",
 }
 
 DEFAULT_VOICE = "af_bella"
@@ -493,7 +498,7 @@ def install_verified_files(url_root: str, artifacts: dict[str, str], destination
         partial = target.with_suffix(f"{target.suffix}.partial")
         partial.unlink(missing_ok=True)
         try:
-            with urllib.request.urlopen(f"{url_root}/{name}") as response:
+            with urllib.request.urlopen(f"{url_root}/{name}", timeout=60) as response:
                 with partial.open("wb") as output:
                     while block := response.read(1024 * 1024):
                         output.write(block)
@@ -545,10 +550,7 @@ def enqueue_text(
         raise ValueError("speech text cannot be empty")
     if not VOICE_PATTERN.fullmatch(voice):
         raise ValueError(f"invalid speech voice: {voice}")
-    if voice == WINDOWS_VOICE and not WINDOWS_VOICE_AVAILABLE:
-        raise ValueError(WINDOWS_VOICE_UNAVAILABLE)
-    if voice == PHONON_VOICE and not PHONON_VOICE_AVAILABLE:
-        raise ValueError(PHONON_VOICE_UNAVAILABLE)
+    require_known_voice(voice)
     if gap_ms is not None and not 0 <= gap_ms <= 1500:
         raise ValueError("gap must be between 0 and 1500 milliseconds")
     return timeline.reserve(
@@ -616,6 +618,15 @@ def heartbeat(force: bool = False) -> None:
         except Exception:
             pass
         _last_hb = now
+
+
+def require_known_voice(voice: str) -> None:
+    """Refuse a voice this machine cannot render, or one the loaded engine lacks."""
+    if voice in UNAVAILABLE_VOICES:
+        raise ValueError(UNAVAILABLE_VOICES[voice])
+    # Empty outside the engine process, where Kokoro's voice list is not loaded
+    if AVAILABLE_VOICES and voice not in AVAILABLE_VOICES:
+        raise ValueError(f"unknown speech voice: {voice}")
 
 
 def voice_from_name(name: str) -> str:
@@ -2054,10 +2065,8 @@ def apply_play_mutation(
     with st.lock:
         chunk_id = request.id
         requested_voice = request.voice
-        if requested_voice is not None and (
-            AVAILABLE_VOICES and requested_voice not in AVAILABLE_VOICES
-        ):
-            raise ValueError(f"unknown speech voice: {requested_voice}")
+        if requested_voice is not None:
+            require_known_voice(requested_voice)
         try:
             selection = timeline.select(chunk_id, requested_voice)
         except MutationOutcomeUnconfirmed:
@@ -2102,8 +2111,6 @@ def apply_play_mutation(
 
 def apply_enqueue_mutation(request: EnqueueMutation) -> Path:
     """Append text through the same Queue path used by the public CLI."""
-    if AVAILABLE_VOICES and request.voice not in AVAILABLE_VOICES:
-        raise ValueError(f"unknown speech voice: {request.voice}")
     return enqueue_text(
         request.text,
         request.voice,
@@ -2917,11 +2924,9 @@ def run_engine_loop(
         kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
     global AVAILABLE_VOICES
     try:
-        AVAILABLE_VOICES = set(kokoro.get_voices()) | {ALBA_VOICE}
-        if WINDOWS_VOICE_AVAILABLE:
-            AVAILABLE_VOICES.add(WINDOWS_VOICE)
-        if PHONON_VOICE_AVAILABLE:
-            AVAILABLE_VOICES.add(PHONON_VOICE)
+        AVAILABLE_VOICES = (
+            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE}
+        ) - UNAVAILABLE_VOICES.keys()
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
         AVAILABLE_VOICES = set()
