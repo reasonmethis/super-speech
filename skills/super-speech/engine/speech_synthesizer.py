@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import urllib.request
@@ -37,11 +38,10 @@ PHONON_DIRECTORY = "phonon"
 # The Windows x64 runtime is built for AVX2 and would end the whole engine on
 # an older processor, so such a machine refuses the voice instead
 PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
-# This process's own architecture is read from its environment, because
-# platform.machine() asks WMI and slows every engine command by up to a second
+# The interpreter's own build names the runtime wheel it loads; unlike
+# platform.machine(), reading it does not query WMI on every engine command
 PHONON_VOICE_AVAILABLE = (
-    sys.platform != "win32"
-    or os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64"
+    sysconfig.get_platform() != "win-amd64"
     or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
 )
 # Two threads render faster than all eight cores of the test machine at half
