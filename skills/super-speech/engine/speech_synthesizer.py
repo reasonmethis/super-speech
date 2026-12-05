@@ -205,9 +205,8 @@ class SpeechSynthesizer:
         try:
             return self.phonon.synth(text, voice="default"), rate
         except ValueError as error:
-            # A piece of only emoji or symbols has nothing to say. Kokoro
-            # returns a short sound for it, so match that instead of ending
-            # the Speechicle; an empty piece would mean the Speechicle ended
+            # Phonon finds nothing to say in a piece of only emoji or symbols.
+            # Play no audio for that piece rather than failing the Speechicle
             if "nothing to synthesize" not in str(error):
                 raise
-            return np.zeros(rate // 10, dtype=np.float32), rate
+            return np.zeros(0, dtype=np.float32), rate

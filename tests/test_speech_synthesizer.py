@@ -94,10 +94,10 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
     ]
     phonon.synth.assert_called_with("Second", voice="default")
     synthesizer.kokoro.create.assert_not_called()
-    # Text with nothing to say becomes a short silence, not a failed Speechicle
+    # Text with nothing to say plays no audio instead of failing the Speechicle
     phonon.synth.side_effect = ValueError("nothing to synthesize: the text is empty")
     samples, rate = synthesizer.create("👍", voice="phonon_default", speed=1, lang="en-us")
-    assert rate == 24000 and len(samples) == 2400 and not samples.any()
+    assert rate == 24000 and len(samples) == 0
     phonon.synth.side_effect = ValueError("model failure")
     with pytest.raises(ValueError, match="model failure"):
         synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
