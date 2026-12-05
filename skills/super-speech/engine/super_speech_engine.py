@@ -84,6 +84,12 @@ from super_speech_version import __version__ as ENGINE_VERSION
 from speech_synthesizer import (
     ALBA_DIRECTORY,
     ALBA_VOICE,
+    PHONON_ARTIFACTS,
+    PHONON_DIRECTORY,
+    PHONON_URL_ROOT,
+    PHONON_VOICE,
+    PHONON_VOICE_AVAILABLE,
+    PHONON_VOICE_UNAVAILABLE,
     WINDOWS_VOICE,
     WINDOWS_VOICE_AVAILABLE,
     WINDOWS_VOICE_UNAVAILABLE,
@@ -469,9 +475,16 @@ def file_hash(path: Path) -> str:
 
 
 def install_models(destination: Path = MODEL_DIR) -> None:
-    """Download and verify the two model artifacts needed by the engine."""
+    """Download and verify Kokoro, then the optional voices' models beside it."""
+    install_verified_files(MODEL_RELEASE_ROOT, MODEL_ARTIFACTS, destination)
+    install_alba_model(destination.parent / ALBA_DIRECTORY)
+    install_verified_files(PHONON_URL_ROOT, PHONON_ARTIFACTS, destination.parent / PHONON_DIRECTORY)
+
+
+def install_verified_files(url_root: str, artifacts: dict[str, str], destination: Path) -> None:
+    """Download each named file once and keep it only if its SHA-256 matches."""
     destination.mkdir(parents=True, exist_ok=True)
-    for name, expected_hash in MODEL_ARTIFACTS.items():
+    for name, expected_hash in artifacts.items():
         target = destination / name
         if target.is_file() and file_hash(target) == expected_hash:
             print(f"verified {target}")
@@ -480,7 +493,7 @@ def install_models(destination: Path = MODEL_DIR) -> None:
         partial = target.with_suffix(f"{target.suffix}.partial")
         partial.unlink(missing_ok=True)
         try:
-            with urllib.request.urlopen(f"{MODEL_RELEASE_ROOT}/{name}") as response:
+            with urllib.request.urlopen(f"{url_root}/{name}") as response:
                 with partial.open("wb") as output:
                     while block := response.read(1024 * 1024):
                         output.write(block)
@@ -494,7 +507,6 @@ def install_models(destination: Path = MODEL_DIR) -> None:
             partial.unlink(missing_ok=True)
             raise
         print(f"installed {target}")
-    install_alba_model(destination.parent / ALBA_DIRECTORY)
 
 
 def public_id_for_path(path: Path) -> str:
@@ -535,6 +547,8 @@ def enqueue_text(
         raise ValueError(f"invalid speech voice: {voice}")
     if voice == WINDOWS_VOICE and not WINDOWS_VOICE_AVAILABLE:
         raise ValueError(WINDOWS_VOICE_UNAVAILABLE)
+    if voice == PHONON_VOICE and not PHONON_VOICE_AVAILABLE:
+        raise ValueError(PHONON_VOICE_UNAVAILABLE)
     if gap_ms is not None and not 0 <= gap_ms <= 1500:
         raise ValueError("gap must be between 0 and 1500 milliseconds")
     return timeline.reserve(
@@ -2906,6 +2920,8 @@ def run_engine_loop(
         AVAILABLE_VOICES = set(kokoro.get_voices()) | {ALBA_VOICE}
         if WINDOWS_VOICE_AVAILABLE:
             AVAILABLE_VOICES.add(WINDOWS_VOICE)
+        if PHONON_VOICE_AVAILABLE:
+            AVAILABLE_VOICES.add(PHONON_VOICE)
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
         AVAILABLE_VOICES = set()
@@ -3325,7 +3341,7 @@ def cli(argv: list[str] | None = None) -> int:
         "--voice",
         default="af_heart",
         type=_normalize_cli_voice,
-        help="voice ID, for example af_heart, piper_alba, or win_default",
+        help="voice ID, for example af_heart, piper_alba, phonon_default, or win_default",
     )
     speak.add_argument("--gap-ms", type=int, help="pre-speech gap from 0 to 1500 ms")
     speak.add_argument("--source", help="short agent or session label")
@@ -3339,7 +3355,7 @@ def cli(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ignore messages already present when listening starts",
     )
-    setup = commands.add_parser("setup", help="download verified Kokoro models")
+    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, and Phonon models")
     setup.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     commands.add_parser("status", help="print the current runtime status")
     commands.add_parser("pause", help="pause at the current audio sample")

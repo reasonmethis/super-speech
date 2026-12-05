@@ -50,6 +50,84 @@ def test_alba_round_trips_through_storage_and_commands(tmp_path):
     assert request.voice == "piper_alba"
 
 
+
+def test_phonon_loads_once_and_renders_samples(monkeypatch):
+    calls = []
+    phonon = Mock(sample_rate=24000)
+    phonon.synth.return_value = np.array([0.1, 0.2], dtype=np.float32)
+
+    def construct(model, **options):
+        calls.append(("load", model, options))
+        return phonon
+
+    fake_ptts = SimpleNamespace(TTS=construct, set_num_threads=lambda count: calls.append(("threads", count)))
+    monkeypatch.setitem(sys.modules, "ptts", fake_ptts)
+    monkeypatch.setattr(speech_synthesizer, "PHONON_VOICE_AVAILABLE", True)
+    synthesizer = SpeechSynthesizer(Mock(), Path("models"))
+    for text in ("First", "Second"):
+        samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
+        np.testing.assert_allclose(samples, [0.1, 0.2])
+        assert rate == 24000
+    # Threads are set after loading; set before, the audio no longer matches WhisperPilot's
+    assert calls == [
+        ("load", str(Path("models") / "phonon"), {"lang": "en", "quant": "q8"}),
+        ("threads", 2),
+    ]
+    phonon.synth.assert_called_with("Second", voice="default")
+    synthesizer.kokoro.create.assert_not_called()
+
+
+def test_phonon_round_trips_through_storage_and_commands(tmp_path, monkeypatch):
+    engine = load_engine("phonon_storage")
+    configure_runtime(engine, tmp_path)
+    prepare_timeline(engine)
+    monkeypatch.setattr(engine, "PHONON_VOICE_AVAILABLE", True)
+    item = engine.enqueue_text("Hello", "phonon_default")
+    assert engine.voice_from_name(item.name) == "phonon_default"
+    request = engine.parse_cli_mutation({"type": "play", "id": engine.public_id_for_path(item), "voice": "phonon_default"}, "a" * 24)
+    assert request.voice == "phonon_default"
+
+
+def test_phonon_is_refused_clearly_without_avx2(tmp_path, monkeypatch):
+    engine = load_engine("phonon_unavailable")
+    configure_runtime(engine, tmp_path)
+    prepare_timeline(engine)
+    monkeypatch.setattr(engine, "PHONON_VOICE_AVAILABLE", False)
+    with pytest.raises(ValueError, match="AVX2"):
+        engine.enqueue_text("Hello", "phonon_default")
+    monkeypatch.setattr(speech_synthesizer, "PHONON_VOICE_AVAILABLE", False)
+    with pytest.raises(RuntimeError, match="AVX2"):
+        SpeechSynthesizer(Mock(), Path("models")).create("Hello", voice="phonon_default", speed=1, lang="en-us")
+
+
+def test_setup_installs_phonon_beside_kokoro_and_alba(tmp_path, monkeypatch):
+    engine = load_engine("phonon_setup")
+    installed = []
+    monkeypatch.setattr(engine, "install_verified_files", lambda root, artifacts, destination: installed.append((root, artifacts, destination)))
+    monkeypatch.setattr(engine, "install_alba_model", lambda destination: installed.append(destination))
+    engine.install_models(tmp_path / "kokoro")
+    assert installed == [
+        (engine.MODEL_RELEASE_ROOT, engine.MODEL_ARTIFACTS, tmp_path / "kokoro"),
+        tmp_path / "piper-alba",
+        (speech_synthesizer.PHONON_URL_ROOT, speech_synthesizer.PHONON_ARTIFACTS, tmp_path / "phonon"),
+    ]
+
+
+def test_verified_download_keeps_only_matching_files(tmp_path):
+    engine = load_engine("verified_download")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "good.bin").write_bytes(b"good")
+    (source / "bad.bin").write_bytes(b"tampered")
+    good_hash = engine.file_hash(source / "good.bin")
+    destination = tmp_path / "models"
+    engine.install_verified_files(source.as_uri(), {"good.bin": good_hash}, destination)
+    assert (destination / "good.bin").read_bytes() == b"good"
+    with pytest.raises(RuntimeError, match="hash mismatch"):
+        engine.install_verified_files(source.as_uri(), {"bad.bin": good_hash}, destination)
+    assert sorted(path.name for path in destination.iterdir()) == ["good.bin"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows built-in speech")
 def test_windows_voice_renders_samples_and_replaces_a_dead_helper():
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))

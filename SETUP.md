@@ -39,6 +39,8 @@ skill directory. Inside that directory it creates:
 - `scripts/` with the platform launcher and installer
 - `runtime/venv/` with a private Python environment
 - `runtime/models/kokoro/` with two model files verified by SHA-256
+- `runtime/models/piper-alba/` and `runtime/models/phonon/` with the Alba and
+  Phonon voices, also verified by SHA-256
 - `runtime/` storage for the queue, History, status, controls, and logs
 
 The installation does not depend on the repository after it finishes. It does

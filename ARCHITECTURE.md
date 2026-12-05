@@ -215,6 +215,16 @@ installer bundles it and headless setup downloads it alongside Kokoro. Lazy
 loading avoids extra memory for users who never select Alba. Both loaded models
 are retained to avoid repeatedly loading them for interleaved voices.
 
+`phonon_default` is Gradium's Phonon 31m model with its stock voice, run by
+the `ptts` package. It loads on first use with two CPU threads and returns
+24,000 Hz samples for each piece into the same buffer and player. More threads
+do not render it faster, because each step is limited by memory rather than
+CPU. Its four files come from a pinned Hugging Face revision and are checked by
+SHA-256, by the same per-file download that installs Kokoro. The desktop
+installer bundles them and headless setup downloads them alongside Kokoro and
+Alba. The Windows runtime needs AVX2; without it, the voice is refused when
+queued instead of stopping the engine.
+
 On Windows, `win_default` uses the default voice set in Control Panel's Text
 to Speech dialog (`sapi.cpl`). Its first use starts one hidden Windows
 PowerShell process that loads System.Speech. That process then renders each
@@ -351,8 +361,8 @@ checked status and sends commands through Electron main.
   commands, engine lifecycle, and status
 - `skills/super-speech/engine/pauseable_audio.py` owns sample-accurate pause and
   resume in the audio callback
-- `skills/super-speech/engine/speech_synthesizer.py` routes voice synthesis and
-  installs the pinned Alba bundle, and runs the Windows speech helper
+- `skills/super-speech/engine/speech_synthesizer.py` routes voice synthesis,
+  installs the pinned Alba bundle, holds the pinned Phonon files, and runs the Windows speech helper
 - `skills/super-speech/engine/speechicle_identity.py` describes old-to-current
   filename upgrades
 - `skills/super-speech/engine/mutation_protocol.py` checks timeline mutation

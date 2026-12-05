@@ -127,8 +127,8 @@ These commands prepare resources, build Electron, and write the Windows NSIS
 installer or macOS DMG under `release/<version>/`. Node dependencies must
 already be installed.
 
-The package contains the Electron app, the standalone engine, Kokoro and Piper
-Alba models and voices, the agent skill, source required for redistribution, licenses, and
+The package contains the Electron app, the standalone engine, Kokoro, Piper
+Alba, and Phonon models and voices, the agent skill, source required for redistribution, licenses, and
 third-party notices.
 
 ## Release checks

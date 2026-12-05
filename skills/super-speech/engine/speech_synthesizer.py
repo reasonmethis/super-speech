@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import numpy as np
+    import ptts
     import sherpa_onnx
     from kokoro_onnx import Kokoro
     from numpy.typing import NDArray
@@ -28,6 +31,29 @@ ALBA_URL = (
     f"{ALBA_ARCHIVE_ROOT}.tar.bz2"
 )
 ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
+
+# Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
+PHONON_VOICE = "phonon_default"
+PHONON_DIRECTORY = "phonon"
+PHONON_REVISION = "541f5752bc3c79583068bb205bfda5eb39aaa08a"
+PHONON_URL_ROOT = f"https://huggingface.co/gradium/phonon-31m-en/resolve/{PHONON_REVISION}"
+PHONON_ARTIFACTS = {
+    "config.json": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+    "tokenizer.json": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+    "model.q8.gguf": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+    "default-voice.safetensors": "f739e8c4c76ee7f92e7c94a82002748c8cd22e99582ac49f7b9b94cd63786e18",
+}
+# The Windows x64 runtime is built for AVX2 and would end the whole engine on
+# an older processor, so such a machine refuses the voice instead
+# (PF_AVX2_INSTRUCTIONS_AVAILABLE is 40)
+PHONON_VOICE_AVAILABLE = (
+    sys.platform != "win32"
+    or platform.machine().lower() not in ("amd64", "x86_64")
+    or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+)
+PHONON_VOICE_UNAVAILABLE = f"{PHONON_VOICE} needs a processor with AVX2 on Windows"
+# Two threads render as fast as eight: each frame is limited by memory, not CPU
+PHONON_THREADS = 2
 
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
 WINDOWS_VOICE = "win_default"
@@ -128,6 +154,7 @@ class SpeechSynthesizer:
         self.kokoro = kokoro
         self.models = models
         self.alba: sherpa_onnx.OfflineTts | None = None
+        self.phonon: ptts.TTS | None = None
         self.windows = WindowsSpeech()
 
     def create(
@@ -136,6 +163,8 @@ class SpeechSynthesizer:
         if voice == WINDOWS_VOICE:
             # The engine always requests speed 1.0, which is the Windows default rate
             return self.windows.generate(text)
+        if voice == PHONON_VOICE:
+            return self.create_phonon(text)
         if voice != ALBA_VOICE:
             return self.kokoro.create(text, voice=voice, speed=speed, lang=lang)
         if self.alba is None:
@@ -159,3 +188,17 @@ class SpeechSynthesizer:
 
         # Convert sherpa's Python list to the float32 array used by the audio player
         return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
+
+    def create_phonon(self, text: str) -> tuple[NDArray[np.float32], int]:
+        if not PHONON_VOICE_AVAILABLE:
+            raise RuntimeError(PHONON_VOICE_UNAVAILABLE)
+        if self.phonon is None:
+            import ptts
+
+            # Load Phonon on first use. It has no speed control, and the
+            # engine always requests speed 1.0
+            self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
+            # Only after loading: set before, it changes the audio and no
+            # longer matches WhisperPilot's rendering of the same text
+            ptts.set_num_threads(PHONON_THREADS)
+        return self.phonon.synth(text, voice="default"), self.phonon.sample_rate
