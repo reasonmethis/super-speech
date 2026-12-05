@@ -159,9 +159,10 @@ class SpeechSynthesizer:
     def create(
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
-        # The queue checks normally stop these first. This catches the case
-        # where the engine could not list Kokoro's voices and so checks none:
-        # loading Phonon without AVX2 would end the whole engine
+        # Speech already stored with such a voice reaches here only when
+        # Kokoro's voices could not be listed, which turns off the engine's
+        # fallback to the default voice. Loading Phonon without AVX2 would
+        # end the whole engine, so refuse here too
         if voice in UNAVAILABLE_VOICES:
             raise RuntimeError(UNAVAILABLE_VOICES[voice])
         if voice == WINDOWS_VOICE:
