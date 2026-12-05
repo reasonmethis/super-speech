@@ -480,7 +480,7 @@ def file_hash(path: Path) -> str:
 
 
 def install_models(destination: Path = MODEL_DIR) -> None:
-    """Download and verify Kokoro, then the optional voices' models beside it."""
+    """Download and verify Kokoro, then the other voices' models beside it."""
     install_verified_files(MODEL_RELEASE_ROOT, MODEL_ARTIFACTS, destination)
     install_alba_model(destination.parent / ALBA_DIRECTORY)
     install_verified_files(PHONON_URL_ROOT, PHONON_ARTIFACTS, destination.parent / PHONON_DIRECTORY)

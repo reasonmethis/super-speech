@@ -38,8 +38,8 @@ PHONON_DIRECTORY = "phonon"
 # The Windows x64 runtime is built for AVX2 and would end the whole engine on
 # an older processor, so such a machine refuses the voice instead
 PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
-# The interpreter's own build names the runtime wheel it loads; unlike
-# platform.machine(), reading it does not query WMI on every engine command
+# Only x64 Python on Windows loads that build. sysconfig reports it without
+# the slow WMI query platform.machine() makes
 PHONON_VOICE_AVAILABLE = (
     sysconfig.get_platform() != "win-amd64"
     or bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
@@ -209,7 +209,8 @@ class SpeechSynthesizer:
             return self.phonon.synth(text, voice="default"), rate
         except ValueError as error:
             # Phonon finds nothing to say in a piece of only emoji or symbols.
-            # Play no audio for that piece rather than failing the Speechicle
+            # Play no audio for that piece rather than failing the Speechicle.
+            # The message text is ptts 0.4.1's; recheck it when the pin changes
             if "nothing to synthesize" not in str(error):
                 raise
             return np.zeros(0, dtype=np.float32), rate

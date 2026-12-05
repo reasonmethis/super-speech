@@ -41,7 +41,7 @@ def test_voice_families_share_the_sample_output_contract(monkeypatch):
 
 
 @pytest.mark.parametrize("voice", ["piper_alba", "phonon_default", "win_default"])
-def test_optional_voices_round_trip_through_storage_and_commands(tmp_path, monkeypatch, voice):
+def test_non_kokoro_voices_round_trip_through_storage_and_commands(tmp_path, monkeypatch, voice):
     engine = load_engine(f"{voice}_storage")
     configure_runtime(engine, tmp_path)
     prepare_timeline(engine)

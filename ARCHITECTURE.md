@@ -217,14 +217,12 @@ are retained to avoid repeatedly loading them for interleaved voices.
 
 `phonon_default` is Gradium's Phonon 31m model with its stock voice, run by
 the `ptts` package. It loads on first use with two CPU threads and returns
-24,000 Hz samples for each piece into the same buffer and player. More threads
-do not render it faster, because each step is limited by memory rather than
-CPU. The thread count is set before loading, because the runtime sizes its
-thread pool once. Its four files come from a pinned Hugging Face revision and
-are downloaded and SHA-256-checked by the same engine code that installs Kokoro.
-The desktop installer bundles them and headless setup downloads them alongside
-Kokoro and Alba. The Windows runtime needs AVX2; without it, the voice is
-refused when queued instead of stopping the engine.
+24,000 Hz samples for each piece into the same buffer and player. Its four
+files come from a pinned Hugging Face revision and are downloaded and
+SHA-256-checked by the same engine code that installs Kokoro. The desktop
+installer bundles them and headless setup downloads them alongside Kokoro and
+Alba. The Windows runtime needs AVX2; without it, the voice is refused when
+queued instead of stopping the engine.
 
 On Windows, `win_default` uses the default voice set in Control Panel's Text
 to Speech dialog (`sapi.cpl`). Its first use starts one hidden Windows
