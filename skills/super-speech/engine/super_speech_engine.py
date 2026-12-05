@@ -624,7 +624,7 @@ def require_known_voice(voice: str) -> None:
     """Refuse a voice this machine cannot render, or one the loaded engine lacks."""
     if voice in UNAVAILABLE_VOICES:
         raise ValueError(UNAVAILABLE_VOICES[voice])
-    # Empty outside the engine process, where Kokoro's voice list is not loaded
+    # Empty outside the engine process, or when Kokoro's voices could not be listed
     if AVAILABLE_VOICES and voice not in AVAILABLE_VOICES:
         raise ValueError(f"unknown speech voice: {voice}")
 

@@ -986,6 +986,7 @@ def test_history_voice_rejection_restores_the_history_boundary(
     result = rejected_result(engine, request_id)
     assert result["error"] == "unknown speech voice: bm_fable"
     assert engine.timeline.history_files() == history
+    assert not list(engine.QUEUE.glob("*.txt"))
 
 
 def test_voice_change_to_an_unavailable_voice_gives_its_reason(
