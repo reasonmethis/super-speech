@@ -35,8 +35,10 @@ ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
 # Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
 PHONON_VOICE = "phonon_default"
 PHONON_DIRECTORY = "phonon"
-# The Windows x64 runtime is built for AVX2 and would end the whole engine on
-# an older processor, so such a machine refuses the voice instead
+# The Windows x64 runtime is built for x86-64-v3 processors and would end the
+# whole engine on an older one, so such a machine refuses the voice instead.
+# Windows reports only AVX2 of that level's features; processors with AVX2
+# also have the others (FMA, F16C), short of a VM that hides them selectively
 PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
 # Only x64 Python on Windows loads that build. sysconfig reports it without
 # the slow WMI query platform.machine() makes

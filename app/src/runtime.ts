@@ -11,7 +11,7 @@ const RUNTIME_STATES = [
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 export type PlaybackRuntimeState = "holding" | "idle" | "paused" | "playing";
 
-export const ENGINE_STATUS_VERSION = 19 as const;
+export const ENGINE_STATUS_VERSION = 20 as const;
 export const AGENT_MESSAGE_TEXT_MAX = 4_000;
 
 const SPEECHICLE_ID = /^sp_[0-9a-f]{32}$/;

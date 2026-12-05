@@ -207,7 +207,7 @@ test("an incompatible external engine cannot leave the app loading forever", () 
 });
 
 test("accepts a complete current-version status", () => {
-  assert.equal(ENGINE_STATUS_VERSION, 19);
+  assert.equal(ENGINE_STATUS_VERSION, 20);
   assert.equal(parseEngineStatus(status), status);
 });
 
