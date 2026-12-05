@@ -52,16 +52,13 @@ WINDOWS_VOICE_AVAILABLE = sys.platform == "win32"
 WINDOWS_SAMPLE_RATE = 22050
 
 # Voices this machine cannot render, each with the reason given when one is requested
-UNAVAILABLE_VOICES = {
-    voice: reason
-    for voice, available, reason in (
-        (WINDOWS_VOICE, WINDOWS_VOICE_AVAILABLE,
-         f"{WINDOWS_VOICE} uses Windows' built-in speech and works only on Windows"),
-        (PHONON_VOICE, PHONON_VOICE_AVAILABLE,
-         f"{PHONON_VOICE} needs a processor with AVX2 on Windows"),
+UNAVAILABLE_VOICES: dict[str, str] = {}
+if not WINDOWS_VOICE_AVAILABLE:
+    UNAVAILABLE_VOICES[WINDOWS_VOICE] = (
+        f"{WINDOWS_VOICE} uses Windows' built-in speech and works only on Windows"
     )
-    if not available
-}
+if not PHONON_VOICE_AVAILABLE:
+    UNAVAILABLE_VOICES[PHONON_VOICE] = f"{PHONON_VOICE} needs a processor with AVX2 on Windows"
 # Reads one base64 UTF-8 line per request and answers with one base64 line of
 # 16-bit mono PCM. Any error ends the helper, so a failed request never looks
 # like silence.
