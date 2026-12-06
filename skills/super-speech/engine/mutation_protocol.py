@@ -27,12 +27,17 @@ class EnqueueMutation:
 
 @dataclass(frozen=True)
 class PlayMutation:
-    """Select one Speechicle, optionally with a different voice."""
+    """Select one Speechicle, optionally with a different voice.
+
+    `restart` plays Current again from its beginning; without it, selecting
+    Current keeps its place.
+    """
 
     request_id: str
     id: str
     voice: str | None
     command_sequence: int | None = None
+    restart: bool = False
     type: Literal["play"] = field(default="play", init=False)
 
 
@@ -88,12 +93,16 @@ MutationRequest: TypeAlias = (
 
 
 def mutation_payload(request: MutationRequest) -> dict[str, object]:
-    """Serialize the mutation dataclass fields used by the durable protocol."""
+    """Serialize the mutation dataclass fields used by the durable protocol.
+
+    A play without `restart` is written as before the flag existed.
+    """
     payload = asdict(request)
     return {
         name: value
         for name, value in payload.items()
-        if value is not None or name == "before_id"
+        if (value is not None or name == "before_id")
+        and not (name == "restart" and value is False)
     }
 
 
@@ -163,13 +172,17 @@ def parse_durable_mutation(payload: object) -> MutationRequest:
     if mutation_type == "play":
         _reject_extra_fields(
             payload,
-            {"request_id", "type", "id", "voice", "command_sequence"},
+            {"request_id", "type", "id", "voice", "command_sequence", "restart"},
         )
+        restart = payload.get("restart", False)
+        if not isinstance(restart, bool):
+            raise ValueError("invalid play restart flag")
         return PlayMutation(
             request_id=request_id,
             id=_validate_id(payload.get("id")),
             voice=_validate_voice(payload.get("voice")),
             command_sequence=command_sequence,
+            restart=restart,
         )
     if mutation_type == "move":
         _reject_extra_fields(
