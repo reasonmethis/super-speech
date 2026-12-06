@@ -323,10 +323,18 @@ def test_mutation_variants_only_expose_their_valid_fields() -> None:
         {"request_id": "a" * 24, "type": "play", "id": public_id}
     )
     clear = engine.parse_durable_mutation({"request_id": "b" * 24, "type": "clear"})
+    restart = engine.parse_durable_mutation(
+        {"request_id": "c" * 24, "type": "play", "id": public_id, "restart": True}
+    )
 
     assert play.id == public_id
     assert not hasattr(play, "section")
     assert not hasattr(clear, "id")
+    # A play without restart keeps the stored format it had before the flag
+    assert not play.restart
+    assert "restart" not in engine.mutation_payload(play)
+    assert restart.restart
+    assert engine.mutation_payload(restart)["restart"] is True
 
 
 @pytest.mark.parametrize(
@@ -356,6 +364,12 @@ def test_mutation_variants_only_expose_their_valid_fields() -> None:
             "voice": "af_heart",
         },
         {"request_id": "a" * 24, "type": "play", "id": "../history"},
+        {
+            "request_id": "a" * 24,
+            "type": "play",
+            "id": f"sp_{'1' * 32}",
+            "restart": "yes",
+        },
         {
             "request_id": "a" * 24,
             "type": "move",

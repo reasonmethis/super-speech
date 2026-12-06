@@ -108,7 +108,9 @@ without changing the order of the cards around it.
 
 Selecting a row moves the playback boundary without reordering the list:
 
-- Selecting Current resumes it from the same sample when paused
+- Selecting Current resumes it from the same sample when paused; a
+  double-click in the window restarts it from its beginning (`restart` on
+  the play mutation)
 - Selecting a Waiting row moves Current and the older Waiting rows below it
   into History
 - Selecting a History row makes it Current and makes the rows above it Waiting

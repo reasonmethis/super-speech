@@ -480,7 +480,8 @@ export interface VersionInfo {
 
 export type TimelineMutation =
   | { type: "enqueue"; text: string; voice: string; source?: string }
-  | { type: "play"; id: string; voice?: string }
+  // `restart` plays Current again from its beginning; without it, selecting Current keeps its place
+  | { type: "play"; id: string; voice?: string; restart?: true }
   | {
     type: "move";
     section: "waiting" | "history";
@@ -583,14 +584,18 @@ export function parseTimelineMutation(value: unknown): TimelineMutation | null {
   }
   if (mutation.type === "play") {
     if (
-      !hasOnlyFields(mutation, ["type", "id", "voice"]) ||
-      (mutation.voice !== undefined && !isVoiceId(mutation.voice))
+      !hasOnlyFields(mutation, ["type", "id", "voice", "restart"]) ||
+      (mutation.voice !== undefined && !isVoiceId(mutation.voice)) ||
+      (mutation.restart !== undefined && mutation.restart !== true)
     ) {
       return null;
     }
-    return mutation.voice === undefined
-      ? { type: "play", id: mutation.id }
-      : { type: "play", id: mutation.id, voice: mutation.voice };
+    return {
+      type: "play",
+      id: mutation.id,
+      ...(mutation.voice === undefined ? {} : { voice: mutation.voice }),
+      ...(mutation.restart === undefined ? {} : { restart: true }),
+    };
   }
   if (mutation.type === "move") {
     if (

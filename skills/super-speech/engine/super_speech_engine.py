@@ -2068,7 +2068,7 @@ def apply_play_mutation(
         if requested_voice is not None:
             require_available_voice(requested_voice)
         try:
-            selection = timeline.select(chunk_id, requested_voice)
+            selection = timeline.select(chunk_id, requested_voice, request.restart)
         except MutationOutcomeUnconfirmed:
             raise
         except (OSError, RuntimeError) as error:

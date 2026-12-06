@@ -53,7 +53,7 @@ const demoStatus: RuntimeStatus = {
   queue: [
     {
       id: "sp_00000000000000000000000000000015",
-      text: "Click this speech item to expand it, or double-click to play it now.",
+      text: "Click this speech item to expand it, or double-click to play it from the beginning.",
       voice: "bm_fable",
       source: "Claude demo",
     },
@@ -1802,10 +1802,11 @@ function renderTimeline(items: TimelineItem[], historyTotal: number): void {
       }
       scheduleSpeechicleExpansion(item.id);
     });
+    // A double-click plays the row from its beginning, Current included
     speechicle.addEventListener("dblclick", (event) => {
       event.preventDefault();
       cancelPendingSpeechicleExpansion();
-      void playTimelineItem(item);
+      void playTimelineItem(item, undefined, true);
     });
 
     const actions = document.createElement("div");
@@ -1950,16 +1951,25 @@ function setExpandedItem(id: string | null): void {
   }
 }
 
-async function playTimelineItem(item: TimelineItem, voice?: string): Promise<void> {
-  if (item.kind === "current" && !voice && currentStatus.state !== "stopped") {
+// `restart` plays Current again from its beginning; without it, Current keeps its place, so selecting it while it
+// plays or is paused changes nothing
+async function playTimelineItem(
+  item: TimelineItem,
+  voice?: string,
+  restart = false,
+): Promise<void> {
+  if (item.kind === "current" && !voice && !restart && currentStatus.state !== "stopped") {
     return;
   }
   await runTimelineMutation(
     {
       kind: "play",
-      mutation: voice
-        ? { type: "play", id: item.id, voice }
-        : { type: "play", id: item.id },
+      mutation: {
+        type: "play",
+        id: item.id,
+        ...(voice ? { voice } : {}),
+        ...(restart ? { restart: true as const } : {}),
+      },
       item: voice ? { ...item, voice } : item,
       playbackState: "playing",
     },

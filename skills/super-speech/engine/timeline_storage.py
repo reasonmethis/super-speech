@@ -1355,8 +1355,14 @@ class TimelineStorage:
             self._execute_plan(plan)
             return selected_target, len(promoted)
 
-    def select(self, public_id: str, voice: str | None = None) -> TimelineSelection:
-        """Move the playback boundary without changing the full row sequence."""
+    def select(
+        self, public_id: str, voice: str | None = None, restart: bool = False
+    ) -> TimelineSelection:
+        """Move the playback boundary without changing the full row sequence.
+
+        Selecting Current keeps its place unless `restart` asks to play it
+        again from its beginning or another voice replaces its audio.
+        """
         queue = self.queue_files()
         target = next(
             (path for path in queue if self.public_id(path) == public_id),
@@ -1368,7 +1374,11 @@ class TimelineStorage:
                 "current" if target_index == 0 else "waiting"
             )
             current_voice = self.canonical_filename(target).voice
-            if origin == "current" and (voice is None or voice == current_voice):
+            if (
+                origin == "current"
+                and not restart
+                and (voice is None or voice == current_voice)
+            ):
                 return TimelineSelection(target, origin, False, 0)
 
             original = target

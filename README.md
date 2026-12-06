@@ -72,7 +72,8 @@ same Queue and playback implementation.
 
 - Pause stops at the current audio sample. When nothing is queued, Pause holds
   future Speechicles until Resume is clicked
-- Click a Speechicle to expand its text, or double-click it to play it
+- Click a Speechicle to expand its text, or double-click it to play it from
+  the beginning, even while it is playing
 - Click the voice beneath any Speechicle to play the same text with another
   installed voice
 - Drag Waiting and History rows to reorder them
