@@ -52,6 +52,9 @@ PHONON_VOICE_AVAILABLE = (
 # Two threads render faster than all eight cores of the test machine at half
 # the CPU: each step is limited by memory, not computation
 PHONON_THREADS = 2
+# Across four short sentences the default voice measured 2.3 LU below af_heart
+PHONON_GAIN = 1.3
+PHONON_PEAK_LIMIT = 0.89  # Leave 1 dB of headroom for peaks between samples
 
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
 WINDOWS_VOICE = "win_default"
@@ -273,7 +276,7 @@ class SpeechSynthesizer:
             self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
         rate = self.phonon.sample_rate
         try:
-            return self.phonon.synth(text, voice="default"), rate
+            samples = self.phonon.synth(text, voice="default")
         except ValueError as error:
             # Phonon finds nothing to say in a piece of only emoji or symbols.
             # Play no audio for that piece rather than failing the Speechicle.
@@ -281,3 +284,8 @@ class SpeechSynthesizer:
             if "nothing to synthesize" not in str(error):
                 raise
             return np.zeros(0, dtype=np.float32), rate
+
+        # Reduce gain for the entire piece together so loud peaks keep their shape
+        peak = float(np.abs(samples).max(initial=0))
+        gain = min(PHONON_GAIN, PHONON_PEAK_LIMIT / peak) if peak else PHONON_GAIN
+        return samples * gain, rate

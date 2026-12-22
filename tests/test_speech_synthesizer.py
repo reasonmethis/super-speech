@@ -70,6 +70,15 @@ def test_unavailable_voice_is_refused_with_its_reason(tmp_path, monkeypatch):
         SpeechSynthesizer(Mock(), Path("models")).create("Hello", voice=voice, speed=1, lang="en-us")
 
 
+def test_phonon_limits_gain_across_the_whole_piece(monkeypatch):
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
+    synthesizer = SpeechSynthesizer(Mock(), Path("models"))
+    synthesizer.phonon = Mock(sample_rate=24000)
+    synthesizer.phonon.synth.return_value = np.array([-0.8, 0, 0.4], dtype=np.float32)
+    samples, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    np.testing.assert_allclose(samples, [-0.89, 0, 0.445])
+
+
 def test_phonon_loads_once_and_renders_samples(monkeypatch):
     calls = []
     phonon = Mock(sample_rate=24000)
@@ -85,7 +94,8 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))
     for text in ("First", "Second"):
         samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
-        np.testing.assert_allclose(samples, [0.1, 0.2])
+        np.testing.assert_allclose(samples, [0.13, 0.26])
+        assert samples.dtype == np.float32
         assert rate == 24000
     # The runtime sizes its thread pool at the first load, so the count must come first
     assert calls == [
