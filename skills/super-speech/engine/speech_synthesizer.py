@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -31,6 +32,29 @@ ALBA_URL = (
     f"{ALBA_ARCHIVE_ROOT}.tar.bz2"
 )
 ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
+
+CHOTU_DIRECTORY = "chotu"
+CHOTU_MODEL = "chotu_tts_v0_3_int8_mm.onnx"
+CHOTU_URL_ROOT = (
+    "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/"
+    "cb381cebf3b28d32156789dd3f43fe87f6c2c764"
+)
+CHOTU_ARTIFACTS = {
+    CHOTU_MODEL: "77ce2894585d9bf7b53cf64314e48957fcd03536ef4614fd1fe9fb14c3f58874",
+    "vocab.json": "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+    "voices/af_bella.bin": "d9345e7ccf291d86bfcebed7d1dd451123e6acb72c7a6129fe6462517624009a",
+    "voices/af_heart.bin": "6452ae6529f835d0331f427150f55c84f8e3f643959ae864bafb1134aeac33fb",
+    "voices/af_nicole.bin": "f9ffe877a441a8d59dc2f4064085c426384f659281c2a2db7bfc6d9170b8e4f9",
+    "voices/am_adam.bin": "f0c61ed8b50da5e1c90000ddf8b7919c3beca3c572cdfa0245617a7fa28d4183",
+    "voices/am_fenrir.bin": "f6716398b1b00b1e66c16b42eee0f04ba1eb721db8cd8c4f8e338266b654708d",
+    "voices/am_michael.bin": "c1a4ede452168785d34c320407cdc4ab71b7f958b8626a01e094dc90b07965b6",
+    "voices/bf_emma.bin": "c3b192c8b6682f9e0919d0f239f2d56e35eb3f5ad9070df96dd3e5e7da5b7780",
+    "voices/bm_lewis.bin": "4c0286be891b2c6841965e2fe2911f2d66820ae391225236085147cab1e4ea14",
+}
+CHOTU_VOICES = {
+    f"chotu_{Path(name).stem}": name for name in CHOTU_ARTIFACTS if name.startswith("voices/")
+}
+
 
 # Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
 PHONON_VOICE = "phonon_default"
@@ -148,6 +172,62 @@ class WindowsSpeech:
         return pcm.astype(np.float32) / 32768, WINDOWS_SAMPLE_RATE
 
 
+class Chotu:
+    """Render a complete player piece in one ONNX call with fresh decoder state."""
+
+    def __init__(self, directory: Path):
+        import numpy as np
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            str(directory / CHOTU_MODEL), options, providers=["CPUExecutionProvider"]
+        )
+        self.vocab = json.loads((directory / "vocab.json").read_text("utf-8"))
+        self.voices = {
+            voice: np.fromfile(directory / name, dtype="<f4").reshape(1, 224)
+            for voice, name in CHOTU_VOICES.items()
+        }
+        # The streaming graph expects attention caches, positions and vocoder
+        # history. Each independent piece starts at zero, even after a voice change
+        self.initial_state = {
+            item.name: np.zeros(item.shape, dtype=np.int64 if item.type == "tensor(int64)" else np.float32)
+            for item in self.session.get_inputs()
+            if item.name not in {"voice_vec", "phoneme_chunk", "commit_len"}
+        }
+
+    def generate(self, phonemes: str, voice: str) -> tuple[NDArray[np.float32], int]:
+        import numpy as np
+
+        from kokoro_onnx.trim import trim
+
+        # Chotu uses Misaki symbols for diphthongs and affricates. For example,
+        # eSpeak's "aɪ" in "time" is a single "I" token in the training vocabulary
+        for sound, symbol in (
+            ("aɪ", "I"), ("aʊ", "W"), ("eɪ", "A"), ("ɔɪ", "Y"), ("oʊ", "O"),
+            ("əʊ", "Q"), ("tʃ", "ʧ"), ("dʒ", "ʤ"), ("ɚ", "əɹ"), ("ɾ", "T"),
+        ):
+            phonemes = phonemes.replace(sound, symbol)
+        if voice.startswith("chotu_a"):
+            phonemes = phonemes.replace("ɜːɹ", "ɜɹ").replace("ɜː", "ɜɹ").replace("ː", "")
+        ids = [self.vocab[c] for c in phonemes if c in self.vocab]
+        if not ids:
+            return np.empty(0, dtype=np.float32), 24000
+        # Zero marks both sentence boundaries. Commit every token since there
+        # is no following window that needs lookahead from this piece
+        tokens = np.array([[0, *ids, 0]], dtype=np.int64)
+        audio, = self.session.run([self.session.get_outputs()[0].name], {
+            **self.initial_state,
+            "phoneme_chunk": tokens,
+            "voice_vec": self.voices[voice],
+            "commit_len": np.array([tokens.shape[1]], dtype=np.int64),
+        })
+        # Remove the model's boundary pauses before the player adds its own gap
+        samples, _ = trim(audio.reshape(-1), top_db=45)
+        return samples, 24000
+
+
 class SpeechSynthesizer:
     """Keep model choice separate from splitting, buffering, and sample-accurate pause."""
 
@@ -156,6 +236,7 @@ class SpeechSynthesizer:
         self.models = models
         self.alba: sherpa_onnx.OfflineTts | None = None
         self.phonon: ptts.TTS | None = None
+        self.chotu: Chotu | None = None
         self.windows = WindowsSpeech()
 
     def create(
@@ -172,6 +253,11 @@ class SpeechSynthesizer:
             return self.windows.generate(text)
         if voice == PHONON_VOICE:
             return self.create_phonon(text)
+        if voice in CHOTU_VOICES:
+            if self.chotu is None:
+                self.chotu = Chotu(self.models / CHOTU_DIRECTORY)
+            accent = "en-gb" if voice.startswith("chotu_b") else "en-us"
+            return self.chotu.generate(self.kokoro.tokenizer.phonemize(text, accent), voice)
         if voice != ALBA_VOICE:
             return self.kokoro.create(text, voice=voice, speed=speed, lang=lang)
         if self.alba is None:

@@ -84,6 +84,10 @@ from super_speech_version import __version__ as ENGINE_VERSION
 from speech_synthesizer import (
     ALBA_DIRECTORY,
     ALBA_VOICE,
+    CHOTU_ARTIFACTS,
+    CHOTU_DIRECTORY,
+    CHOTU_URL_ROOT,
+    CHOTU_VOICES,
     PHONON_DIRECTORY,
     PHONON_VOICE,
     UNAVAILABLE_VOICES,
@@ -483,6 +487,7 @@ def install_models(destination: Path = MODEL_DIR) -> None:
     """Download and verify Kokoro, then the other voices' models beside it."""
     install_verified_files(MODEL_RELEASE_ROOT, MODEL_ARTIFACTS, destination)
     install_alba_model(destination.parent / ALBA_DIRECTORY)
+    install_verified_files(CHOTU_URL_ROOT, CHOTU_ARTIFACTS, destination.parent / CHOTU_DIRECTORY)
     install_verified_files(PHONON_URL_ROOT, PHONON_ARTIFACTS, destination.parent / PHONON_DIRECTORY)
 
 
@@ -495,6 +500,7 @@ def install_verified_files(url_root: str, artifacts: dict[str, str], destination
             print(f"verified {target}")
             continue
 
+        target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_suffix(f"{target.suffix}.partial")
         partial.unlink(missing_ok=True)
         try:
@@ -2925,7 +2931,7 @@ def run_engine_loop(
     global AVAILABLE_VOICES
     try:
         AVAILABLE_VOICES = (
-            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE}
+            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
         ) - UNAVAILABLE_VOICES.keys()
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
@@ -3346,7 +3352,7 @@ def cli(argv: list[str] | None = None) -> int:
         "--voice",
         default="af_heart",
         type=_normalize_cli_voice,
-        help="voice ID, for example af_heart, piper_alba, phonon_default, or win_default",
+        help="voice ID, for example af_heart, chotu_af_heart, piper_alba, phonon_default, or win_default",
     )
     speak.add_argument("--gap-ms", type=int, help="pre-speech gap from 0 to 1500 ms")
     speak.add_argument("--source", help="short agent or session label")
@@ -3360,7 +3366,7 @@ def cli(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ignore messages already present when listening starts",
     )
-    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, and Phonon models")
+    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, Chotu, and Phonon models")
     setup.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     commands.add_parser("status", help="print the current runtime status")
     commands.add_parser("pause", help="pause at the current audio sample")

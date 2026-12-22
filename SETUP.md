@@ -39,6 +39,7 @@ skill directory. Inside that directory it creates:
 - `scripts/` with the platform launcher and installer
 - `runtime/venv/` with a private Python environment
 - `runtime/models/kokoro/` with two model files verified by SHA-256
+- `runtime/models/chotu/` with the verified ONNX model, vocabulary, and eight voices
 - `runtime/models/piper-alba/` and `runtime/models/phonon/` with the Alba and
   Phonon voices, also verified by SHA-256
 - `runtime/` storage for the queue, History, status, controls, and logs

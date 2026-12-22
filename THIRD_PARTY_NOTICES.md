@@ -19,6 +19,9 @@ engine and model assets under their respective licenses.
 - `ptts` 0.4.1 is MIT OR Apache-2.0 licensed by Laurent Mazare and Gradium;
   Super Speech uses it under MIT. Its license files are included inside the
   frozen engine directory
+- [Chotu-TTS v0.3](https://huggingface.co/KingNish/Chotu-TTS-v0.3/tree/cb381cebf3b28d32156789dd3f43fe87f6c2c764)
+  by KingNish is Apache-2.0 licensed. The INT8 MatMul model, vocabulary and
+  eight voice vectors are used without modification
 - Phonon 31m English (`gradium/phonon-31m-en`, revision
   `541f5752bc3c79583068bb205bfda5eb39aaa08a`) is Gradium's model. Its weights,
   tokenizer, and stock voice are Apache-2.0 licensed and used without

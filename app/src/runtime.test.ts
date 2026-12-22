@@ -55,14 +55,16 @@ test("reply destinations deduplicate inboxes without merging distinct agent path
   assert.deepEqual(replyTargets(rows).map(({ id }) => id), [rows[0].id, rows[2].id, rows[3].id]);
 });
 
-test("Alba, Phonon, and Windows work in both new speech and voice-change commands", () => {
-  for (const voice of ["piper_alba", "phonon_default", "win_default"]) {
+test("Alba, Chotu, Phonon, and Windows work in both new speech and voice-change commands", () => {
+  const chotu = selectableVoiceOptions(false).map(([id]) => id).filter(id => id.startsWith("chotu_"));
+  assert.equal(chotu.length, 8);
+  for (const voice of [...chotu, "piper_alba", "phonon_default", "win_default"]) {
     const enqueue = { type: "enqueue", text: "Hello", voice };
     const play = { type: "play", id: speechicleId(1), voice };
     assert.deepEqual(parseTimelineMutation(enqueue), enqueue);
     assert.deepEqual(parseTimelineMutation(play), play);
   }
-  for (const voice of ["piper_unknown", "phonon_easton", "win_zira"]) {
+  for (const voice of ["chotu_af_unknown", "piper_unknown", "phonon_easton", "win_zira"]) {
     assert.equal(parseTimelineMutation({ type: "enqueue", text: "Hello", voice }), null);
   }
 });
