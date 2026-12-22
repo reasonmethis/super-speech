@@ -74,9 +74,22 @@ def test_phonon_limits_gain_across_the_whole_piece(monkeypatch):
     monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))
     synthesizer.phonon = Mock(sample_rate=24000)
-    synthesizer.phonon.synth.return_value = np.array([-0.8, 0, 0.4], dtype=np.float32)
+    quiet = np.array([-0.08, 0, 0.04], dtype=np.float32)
+    synthesizer.phonon.synth.return_value = quiet
+    reference, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    synthesizer.phonon.synth.return_value = quiet * 10
     samples, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
-    np.testing.assert_allclose(samples, [-0.89, 0, 0.445])
+    np.testing.assert_allclose(samples, reference * (0.89 / np.abs(reference).max()), rtol=1e-6)
+
+
+def test_phonon_shelf_response():
+    # The spectrum of a unit impulse gives the filter gain at each frequency
+    impulse = np.zeros(24000, dtype=np.float32)
+    impulse[0] = 1
+    filtered = speech_synthesizer._phonon_high_shelf(impulse, 24000)
+    assert filtered.shape == impulse.shape
+    gain_db = 20 * np.log10(np.abs(np.fft.rfft(filtered)))
+    np.testing.assert_allclose(gain_db[[0, 1500, 12000]], [0, 2.5, 5], atol=0.001)
 
 
 def test_phonon_loads_once_and_renders_samples(monkeypatch):
@@ -94,7 +107,8 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))
     for text in ("First", "Second"):
         samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
-        np.testing.assert_allclose(samples, [0.13, 0.26])
+        # FFmpeg reference for volume=2.3dB,highshelf=f=1500:g=5
+        np.testing.assert_allclose(samples, [0.21059234, 0.38761336], atol=1e-6)
         assert samples.dtype == np.float32
         assert rate == 24000
     # The runtime sizes its thread pool at the first load, so the count must come first
