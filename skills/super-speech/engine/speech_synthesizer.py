@@ -53,7 +53,9 @@ PHONON_VOICE_AVAILABLE = (
 # the CPU: each step is limited by memory, not computation
 PHONON_THREADS = 2
 # Across four short sentences the default voice measured 2.3 LU below af_heart
-PHONON_GAIN = 1.3
+PHONON_GAIN = 10 ** (2.3 / 20)
+PHONON_SHELF_HZ = 1500
+PHONON_SHELF_DB = 5
 PHONON_PEAK_LIMIT = 0.89  # Leave 1 dB of headroom for peaks between samples
 
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
@@ -210,6 +212,27 @@ class Chotu:
         return samples, 24000
 
 
+def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.float32]:
+    """Lift speech presence with the same Q=0.5 high shelf as FFmpeg's highshelf."""
+    import numpy as np
+
+    if not samples.size:
+        return samples
+    # At Q=0.5 the shelf factors into two identical first-order shelves.
+    # Each gets half the dB boost. Prewarp the midpoint for the bilinear transform.
+    boost = 10 ** (PHONON_SHELF_DB / 40)
+    corner = np.tan(np.pi * PHONON_SHELF_HZ / rate) * np.sqrt(boost)
+    pole = (1 - corner) / (1 + corner)
+    first = (boost + corner) / (1 + corner)
+    # The impulse starts at 'first', then decays geometrically to give unity DC gain.
+    # After 32 samples at 24 kHz the tail is below -120 dB. Combine both stages
+    # once so NumPy can filter the piece without a Python loop over audio frames.
+    tail = (1 - first) * (1 - pole) * pole ** np.arange(32)
+    stage = np.r_[first, tail]
+    kernel = np.convolve(stage, stage).astype(np.float32)
+    return np.convolve(samples, kernel)[:len(samples)]
+
+
 class SpeechSynthesizer:
     """Keep model choice separate from splitting, buffering, and sample-accurate pause."""
 
@@ -285,6 +308,7 @@ class SpeechSynthesizer:
                 raise
             return np.zeros(0, dtype=np.float32), rate
 
+        samples = _phonon_high_shelf(samples, rate)
         # Reduce gain for the entire piece together so loud peaks keep their shape
         peak = float(np.abs(samples).max(initial=0))
         gain = min(PHONON_GAIN, PHONON_PEAK_LIMIT / peak) if peak else PHONON_GAIN
