@@ -34,7 +34,7 @@ ALBA_URL = (
 ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
 
 CHOTU_DIRECTORY = "chotu"
-CHOTU_MODEL = "chotu_tts_v0_3_int8_mm.onnx"
+CHOTU_MODEL = "chotu_tts_v0_3_fp32.onnx"
 # Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
 PHONON_VOICE = "phonon_default"
 PHONON_DIRECTORY = "phonon"

@@ -217,9 +217,9 @@ are retained to avoid repeatedly loading them for interleaved voices.
 
 Chotu voices prefix the corresponding Kokoro IDs with `chotu_`. They use
 Kokoro's eSpeak tokenizer with the voice's US or UK accent. The synthesizer
-maps the phonemes to Chotu's vocabulary and runs the INT8 MatMul ONNX graph
-once per player piece. It reuses the session and resets decoder state between
-pieces. No extra speech runtime or network access is needed at playback.
+maps the phonemes to Chotu's vocabulary and runs the unquantized (fp32) ONNX
+graph once per player piece. It reuses the session and resets decoder state
+between pieces. No extra speech runtime or network access is needed at playback.
 
 `phonon_default` is Gradium's Phonon 31m model with its stock voice, run by
 the `ptts` package. It loads on first use with two CPU threads and returns
