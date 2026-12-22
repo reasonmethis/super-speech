@@ -170,7 +170,8 @@ Use `af_heart` unless the user asks for another voice. Useful alternatives:
 - UK male: `bm_fable`, `bm_george`
 - Chotu: `chotu_af_bella`, `chotu_af_heart`, `chotu_af_nicole`, `chotu_am_adam`,
   `chotu_am_fenrir`, `chotu_am_michael`, `chotu_bf_emma`, `chotu_bm_lewis`.
-  Use the prefix when the user asks for Chotu
+  Use the prefix when the user asks for Chotu. It needs far less CPU than
+  Kokoro or Phonon
 - `phonon_default`, the voice WhisperPilot uses. It renders faster and with
   less CPU than Kokoro, and on Windows needs a processor with AVX2. Use it when
   the user asks for Phonon or for the WhisperPilot voice

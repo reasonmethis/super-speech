@@ -64,7 +64,8 @@ same Queue and playback implementation.
   `--voice chotu_af_heart`. The other IDs are `chotu_af_bella`, `chotu_af_nicole`,
   `chotu_am_adam`, `chotu_am_fenrir`, `chotu_am_michael`, `chotu_bf_emma`, and
   `chotu_bm_lewis`. Enable extra voices for Nicole, Adam, and Fenrir.
-  Unprefixed names still select Kokoro.
+  Unprefixed names still select Kokoro. Chotu needs far less CPU than Phonon or
+  Kokoro, so it suits a busy computer. It loads on first use and stays loaded
 - Phonon is Gradium's Phonon 31m model with its stock voice, the voice
   WhisperPilot speaks with by default. It renders faster and with less CPU than
   Kokoro. It loads beside Kokoro on first use and stays loaded, adding about
