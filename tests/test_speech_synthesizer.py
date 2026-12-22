@@ -70,6 +70,28 @@ def test_unavailable_voice_is_refused_with_its_reason(tmp_path, monkeypatch):
         SpeechSynthesizer(Mock(), Path("models")).create("Hello", voice=voice, speed=1, lang="en-us")
 
 
+def test_phonon_limits_gain_across_the_whole_piece(monkeypatch):
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
+    synthesizer = SpeechSynthesizer(Mock(), Path("models"))
+    synthesizer.phonon = Mock(sample_rate=24000)
+    quiet = np.array([-0.08, 0, 0.04], dtype=np.float32)
+    synthesizer.phonon.synth.return_value = quiet
+    reference, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    synthesizer.phonon.synth.return_value = quiet * 10
+    samples, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    np.testing.assert_allclose(samples, reference * (0.89 / np.abs(reference).max()), rtol=1e-6)
+
+
+def test_phonon_shelf_response():
+    # The spectrum of a unit impulse gives the filter gain at each frequency
+    impulse = np.zeros(24000, dtype=np.float32)
+    impulse[0] = 1
+    filtered = speech_synthesizer._phonon_high_shelf(impulse, 24000)
+    assert filtered.shape == impulse.shape
+    gain_db = 20 * np.log10(np.abs(np.fft.rfft(filtered)))
+    np.testing.assert_allclose(gain_db[[0, 1500, 12000]], [0, 2.5, 5], atol=0.001)
+
+
 def test_phonon_loads_once_and_renders_samples(monkeypatch):
     calls = []
     phonon = Mock(sample_rate=24000)
@@ -85,7 +107,9 @@ def test_phonon_loads_once_and_renders_samples(monkeypatch):
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))
     for text in ("First", "Second"):
         samples, rate = synthesizer.create(text, voice="phonon_default", speed=1, lang="en-us")
-        np.testing.assert_allclose(samples, [0.1, 0.2])
+        # FFmpeg reference for volume=2.3dB,highshelf=f=1500:g=5
+        np.testing.assert_allclose(samples, [0.21059234, 0.38761336], atol=1e-6)
+        assert samples.dtype == np.float32
         assert rate == 24000
     # The runtime sizes its thread pool at the first load, so the count must come first
     assert calls == [
@@ -164,3 +188,57 @@ def test_history_request_grows_one_authoritative_view(tmp_path, monkeypatch):
     for limit in (True, 0, 49, "100", 100.5, 1_000_001):
         with pytest.raises(ValueError):
             engine.execute_control_request({"command": "history", "limit": limit})
+
+@pytest.mark.parametrize(("voice", "accent"), [
+    ("chotu_af_heart", "en-us"),
+    ("chotu_bm_lewis", "en-gb"),
+])
+def test_chotu_uses_voice_accent_and_reuses_session(monkeypatch, voice, accent):
+    kokoro = Mock()
+    kokoro.tokenizer.phonemize.return_value = "həlˈoʊ"
+    model = Mock()
+    monkeypatch.setattr(speech_synthesizer, "Chotu", model)
+    synth = SpeechSynthesizer(kokoro, Path("models"))
+    for _ in range(2):
+        synth.create("Hello", voice=voice, speed=1, lang="en-us")
+    model.assert_called_once_with(Path("models/chotu"))
+    kokoro.tokenizer.phonemize.assert_called_with("Hello", accent)
+    model.return_value.generate.assert_called_with("həlˈoʊ", voice)
+    kokoro.create.assert_not_called()
+
+
+def test_chotu_commits_sentence_boundaries_and_voice_vector(tmp_path):
+    model = speech_synthesizer.Chotu.__new__(speech_synthesizer.Chotu)
+    model.vocab = {"I": 25, "ʧ": 133}
+    model.voice_paths = {"chotu_af_heart": tmp_path / "af_heart.bin"}
+    vector = np.arange(224, dtype="<f4").reshape(1, 224)
+    vector.tofile(model.voice_paths["chotu_af_heart"])
+    model.initial_state = {}
+    model.session = Mock()
+    model.session.get_outputs.return_value = [SimpleNamespace(name="audio")]
+    model.session.run.return_value = [np.full((1, 4800), 0.25, dtype=np.float32)]
+    samples, rate = model.generate("aɪtʃ", "chotu_af_heart")
+    inputs = model.session.run.call_args.args[1]
+    np.testing.assert_array_equal(inputs["phoneme_chunk"], [[0, 25, 133, 0]])
+    np.testing.assert_array_equal(inputs["commit_len"], [4])
+    np.testing.assert_array_equal(inputs["voice_vec"], vector)
+    assert samples.shape == (4800,)
+    assert rate == 24000
+
+
+def test_chotu_staged_model_renders_speech():
+    from kokoro_onnx import Tokenizer
+
+    models = Path(__file__).parents[1] / "app" / "build-resources" / "models"
+    directory = models / speech_synthesizer.CHOTU_DIRECTORY
+    if not directory.exists():
+        pytest.skip("Run app/scripts/stage_models.py to test the real Chotu model")
+    engine = load_engine("chotu_staged_engine")
+    for name, digest in engine.CHOTU_ARTIFACTS.items():
+        assert engine.file_hash(directory / name) == digest
+    synth = SpeechSynthesizer(SimpleNamespace(tokenizer=Tokenizer()), models)
+    samples, rate = synth.create("Hello there.", voice="chotu_af_heart", speed=1, lang="en-us")
+    assert rate == 24000
+    assert samples.ndim == 1 and samples.dtype == np.float32
+    assert np.isfinite(samples).all()
+    assert np.max(np.abs(samples)) > 0.01

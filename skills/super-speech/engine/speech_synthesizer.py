@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -32,6 +33,8 @@ ALBA_URL = (
 )
 ALBA_SHA256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
 
+CHOTU_DIRECTORY = "chotu"
+CHOTU_MODEL = "chotu_tts_v0_3_fp32.onnx"
 # Gradium's Phonon 31m with its stock voice, the voice WhisperPilot speaks with
 PHONON_VOICE = "phonon_default"
 PHONON_DIRECTORY = "phonon"
@@ -49,6 +52,11 @@ PHONON_VOICE_AVAILABLE = (
 # Two threads render faster than all eight cores of the test machine at half
 # the CPU: each step is limited by memory, not computation
 PHONON_THREADS = 2
+# Across four short sentences the default voice measured 2.3 LU below af_heart
+PHONON_GAIN = 10 ** (2.3 / 20)
+PHONON_SHELF_HZ = 1500
+PHONON_SHELF_DB = 5
+PHONON_PEAK_LIMIT = 0.89  # Leave 1 dB of headroom for peaks between samples
 
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
 WINDOWS_VOICE = "win_default"
@@ -148,6 +156,83 @@ class WindowsSpeech:
         return pcm.astype(np.float32) / 32768, WINDOWS_SAMPLE_RATE
 
 
+class Chotu:
+    """Render a complete player piece in one ONNX call with fresh decoder state."""
+
+    def __init__(self, directory: Path):
+        import numpy as np
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            str(directory / CHOTU_MODEL), options, providers=["CPUExecutionProvider"]
+        )
+        self.vocab = json.loads((directory / "vocab.json").read_text("utf-8"))
+        self.voice_paths = {
+            f"chotu_{path.stem}": path
+            for path in (directory / "voices").glob("*.bin")
+        }
+        # The streaming graph expects attention caches, positions and vocoder
+        # history. Each independent piece starts at zero, even after a voice change
+        self.initial_state = {
+            item.name: np.zeros(item.shape, dtype=np.int64 if item.type == "tensor(int64)" else np.float32)
+            for item in self.session.get_inputs()
+            if item.name not in {"voice_vec", "phoneme_chunk", "commit_len"}
+        }
+
+    def generate(self, phonemes: str, voice: str) -> tuple[NDArray[np.float32], int]:
+        import numpy as np
+        from kokoro_onnx.trim import trim
+
+        # Chotu uses Misaki symbols for diphthongs and affricates. For example,
+        # eSpeak's "aɪ" in "time" is a single "I" token in the training vocabulary
+        for sound, symbol in (
+            ("aɪ", "I"), ("aʊ", "W"), ("eɪ", "A"), ("ɔɪ", "Y"), ("oʊ", "O"),
+            ("əʊ", "Q"), ("tʃ", "ʧ"), ("dʒ", "ʤ"), ("ɚ", "əɹ"), ("ɾ", "T"),
+        ):
+            phonemes = phonemes.replace(sound, symbol)
+        if voice.startswith("chotu_a"):
+            phonemes = phonemes.replace("ɜːɹ", "ɜɹ").replace("ɜː", "ɜɹ").replace("ː", "")
+        ids = [self.vocab[c] for c in phonemes if c in self.vocab]
+        if not ids:
+            return np.empty(0, dtype=np.float32), 24000
+        # Zero marks both sentence boundaries. Commit every token since there
+        # is no following window that needs lookahead from this piece
+        tokens = np.array([[0, *ids, 0]], dtype=np.int64)
+        audio, = self.session.run([self.session.get_outputs()[0].name], {
+            **self.initial_state,
+            "phoneme_chunk": tokens,
+            # Each speaker file holds 224 little-endian floats for one batch row
+            "voice_vec": np.fromfile(self.voice_paths[voice], dtype="<f4").reshape(1, 224),
+            "commit_len": np.array([tokens.shape[1]], dtype=np.int64),
+        })
+        # Remove the model's boundary pauses before the player adds its own gap
+        samples, _ = trim(audio.reshape(-1))
+        return samples, 24000
+
+
+def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.float32]:
+    """Lift speech presence with the same Q=0.5 high shelf as FFmpeg's highshelf."""
+    import numpy as np
+
+    if not samples.size:
+        return samples
+    # At Q=0.5 the shelf factors into two identical first-order shelves.
+    # Each gets half the dB boost. Prewarp the midpoint for the bilinear transform.
+    boost = 10 ** (PHONON_SHELF_DB / 40)
+    corner = np.tan(np.pi * PHONON_SHELF_HZ / rate) * np.sqrt(boost)
+    pole = (1 - corner) / (1 + corner)
+    first = (boost + corner) / (1 + corner)
+    # The impulse starts at 'first', then decays geometrically to give unity DC gain.
+    # After 32 samples at 24 kHz the tail is below -120 dB. Combine both stages
+    # once so NumPy can filter the piece without a Python loop over audio frames.
+    tail = (1 - first) * (1 - pole) * pole ** np.arange(32)
+    stage = np.r_[first, tail]
+    kernel = np.convolve(stage, stage).astype(np.float32)
+    return np.convolve(samples, kernel)[:len(samples)]
+
+
 class SpeechSynthesizer:
     """Keep model choice separate from splitting, buffering, and sample-accurate pause."""
 
@@ -156,6 +241,7 @@ class SpeechSynthesizer:
         self.models = models
         self.alba: sherpa_onnx.OfflineTts | None = None
         self.phonon: ptts.TTS | None = None
+        self.chotu: Chotu | None = None
         self.windows = WindowsSpeech()
 
     def create(
@@ -172,6 +258,11 @@ class SpeechSynthesizer:
             return self.windows.generate(text)
         if voice == PHONON_VOICE:
             return self.create_phonon(text)
+        if voice.startswith("chotu_"):
+            if self.chotu is None:
+                self.chotu = Chotu(self.models / CHOTU_DIRECTORY)
+            accent = "en-gb" if voice.startswith("chotu_b") else "en-us"
+            return self.chotu.generate(self.kokoro.tokenizer.phonemize(text, accent), voice)
         if voice != ALBA_VOICE:
             return self.kokoro.create(text, voice=voice, speed=speed, lang=lang)
         if self.alba is None:
@@ -208,7 +299,7 @@ class SpeechSynthesizer:
             self.phonon = ptts.TTS(str(self.models / PHONON_DIRECTORY), lang="en", quant="q8")
         rate = self.phonon.sample_rate
         try:
-            return self.phonon.synth(text, voice="default"), rate
+            samples = self.phonon.synth(text, voice="default")
         except ValueError as error:
             # Phonon finds nothing to say in a piece of only emoji or symbols.
             # Play no audio for that piece rather than failing the Speechicle.
@@ -216,3 +307,9 @@ class SpeechSynthesizer:
             if "nothing to synthesize" not in str(error):
                 raise
             return np.zeros(0, dtype=np.float32), rate
+
+        samples = _phonon_high_shelf(samples, rate)
+        # Reduce gain for the entire piece together so loud peaks keep their shape
+        peak = float(np.abs(samples).max(initial=0))
+        gain = min(PHONON_GAIN, PHONON_PEAK_LIMIT / peak) if peak else PHONON_GAIN
+        return samples * gain, rate

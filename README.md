@@ -1,6 +1,6 @@
 # Super Speech
 
-Super Speech gives AI coding agents private voice replies. Kokoro, Piper, and
+Super Speech gives AI coding agents private voice replies. Kokoro, Piper, Chotu, and
 Phonon speech synthesis runs on the user's computer, without an API key or
 per-word bill.
 
@@ -60,6 +60,12 @@ same Queue and playback implementation.
 - Alba is the Scottish female Piper voice also used in WhisperPilot. Its model
   loads on first use and stays available for subsequent speech. Kokoro voices
   remain available; switching voices does not change pause or replay behavior
+- Chotu-TTS v0.3 has eight voices. Pick Chotu Heart in the app or pass
+  `--voice chotu_af_heart`. The other IDs are `chotu_af_bella`, `chotu_af_nicole`,
+  `chotu_am_adam`, `chotu_am_fenrir`, `chotu_am_michael`, `chotu_bf_emma`, and
+  `chotu_bm_lewis`. Enable extra voices for Nicole, Adam, and Fenrir.
+  Unprefixed names still select Kokoro. Chotu needs far less CPU than Phonon or
+  Kokoro, so it suits a busy computer. It loads on first use and stays loaded
 - Phonon is Gradium's Phonon 31m model with its stock voice, the voice
   WhisperPilot speaks with by default. It renders faster and with less CPU than
   Kokoro. It loads beside Kokoro on first use and stays loaded, adding about
@@ -123,7 +129,7 @@ startup rules, and code map.
 
 The Electron app and original Super Speech source are MIT licensed. The
 self-contained installer also contains a separate speech engine with
-GPL-licensed phonemization and eSpeak NG components, Apache-2.0 Kokoro and
-Phonon model files, and other permissively licensed libraries. Read
+GPL-licensed phonemization and eSpeak NG components, Apache-2.0 Kokoro,
+Chotu, and Phonon model files, and other permissively licensed libraries. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before redistributing the
 installer or building a closed-source commercial edition.

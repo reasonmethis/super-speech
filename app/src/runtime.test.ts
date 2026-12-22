@@ -55,14 +55,16 @@ test("reply destinations deduplicate inboxes without merging distinct agent path
   assert.deepEqual(replyTargets(rows).map(({ id }) => id), [rows[0].id, rows[2].id, rows[3].id]);
 });
 
-test("Alba, Phonon, and Windows work in both new speech and voice-change commands", () => {
-  for (const voice of ["piper_alba", "phonon_default", "win_default"]) {
+test("Alba, Chotu, Phonon, and Windows work in both new speech and voice-change commands", () => {
+  const chotu = selectableVoiceOptions(true).map(([id]) => id).filter(id => id.startsWith("chotu_"));
+  assert.equal(chotu.length, 8);
+  for (const voice of [...chotu, "piper_alba", "phonon_default", "win_default"]) {
     const enqueue = { type: "enqueue", text: "Hello", voice };
     const play = { type: "play", id: speechicleId(1), voice };
     assert.deepEqual(parseTimelineMutation(enqueue), enqueue);
     assert.deepEqual(parseTimelineMutation(play), play);
   }
-  for (const voice of ["piper_unknown", "phonon_easton", "win_zira"]) {
+  for (const voice of ["chotu_unknown", "piper_unknown", "phonon_easton", "win_zira"]) {
     assert.equal(parseTimelineMutation({ type: "enqueue", text: "Hello", voice }), null);
   }
 });
@@ -110,7 +112,8 @@ function currentItem(
 test("archives only registered voices", () => {
   assert.deepEqual(
     [...ARCHIVED_VOICE_IDS],
-    ["af_nicole", "am_adam", "am_eric", "am_fenrir", "am_puck"],
+    ["af_nicole", "am_adam", "am_eric", "am_fenrir", "am_puck",
+      "chotu_af_nicole", "chotu_am_adam", "chotu_am_fenrir"],
   );
   const registered = new Set<string>(VOICE_OPTIONS.map(([id]) => id));
   assert.equal([...ARCHIVED_VOICE_IDS].every((id) => registered.has(id)), true);
@@ -207,7 +210,7 @@ test("an incompatible external engine cannot leave the app loading forever", () 
 });
 
 test("accepts a complete current-version status", () => {
-  assert.equal(ENGINE_STATUS_VERSION, 20);
+  assert.equal(ENGINE_STATUS_VERSION, 21);
   assert.equal(parseEngineStatus(status), status);
 });
 

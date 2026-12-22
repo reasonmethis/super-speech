@@ -84,6 +84,8 @@ from super_speech_version import __version__ as ENGINE_VERSION
 from speech_synthesizer import (
     ALBA_DIRECTORY,
     ALBA_VOICE,
+    CHOTU_DIRECTORY,
+    CHOTU_MODEL,
     PHONON_DIRECTORY,
     PHONON_VOICE,
     UNAVAILABLE_VOICES,
@@ -161,6 +163,25 @@ MODEL_ARTIFACTS = {
     "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
+CHOTU_URL_ROOT = (
+    "https://huggingface.co/KingNish/Chotu-TTS-v0.3/resolve/"
+    "cb381cebf3b28d32156789dd3f43fe87f6c2c764"
+)
+CHOTU_ARTIFACTS = {
+    CHOTU_MODEL: "6b58e02fed437fca06aa0d98881608af10d6367e9b412aac77c6e65ff6009f4f",
+    "vocab.json": "5a648d3e7d4e2a961671c5e01b1a183341fd73859d160ad5b4d6efb9e4624835",
+    "voices/af_bella.bin": "d9345e7ccf291d86bfcebed7d1dd451123e6acb72c7a6129fe6462517624009a",
+    "voices/af_heart.bin": "6452ae6529f835d0331f427150f55c84f8e3f643959ae864bafb1134aeac33fb",
+    "voices/af_nicole.bin": "f9ffe877a441a8d59dc2f4064085c426384f659281c2a2db7bfc6d9170b8e4f9",
+    "voices/am_adam.bin": "f0c61ed8b50da5e1c90000ddf8b7919c3beca3c572cdfa0245617a7fa28d4183",
+    "voices/am_fenrir.bin": "f6716398b1b00b1e66c16b42eee0f04ba1eb721db8cd8c4f8e338266b654708d",
+    "voices/am_michael.bin": "c1a4ede452168785d34c320407cdc4ab71b7f958b8626a01e094dc90b07965b6",
+    "voices/bf_emma.bin": "c3b192c8b6682f9e0919d0f239f2d56e35eb3f5ad9070df96dd3e5e7da5b7780",
+    "voices/bm_lewis.bin": "4c0286be891b2c6841965e2fe2911f2d66820ae391225236085147cab1e4ea14",
+}
+CHOTU_VOICES = {
+    f"chotu_{Path(name).stem}" for name in CHOTU_ARTIFACTS if name.startswith("voices/")
+}
 PHONON_URL_ROOT = (
     "https://huggingface.co/gradium/phonon-31m-en/resolve/"
     "541f5752bc3c79583068bb205bfda5eb39aaa08a"
@@ -191,7 +212,7 @@ SPLIT_CHARS = int(os.environ.get("SUPER_SPEECH_SPLIT_CHARS", "250"))
 
 SILENT = bool(os.environ.get("SUPER_SPEECH_SILENT"))
 
-STATUS_VERSION = 20
+STATUS_VERSION = 21
 STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
@@ -483,6 +504,7 @@ def install_models(destination: Path = MODEL_DIR) -> None:
     """Download and verify Kokoro, then the other voices' models beside it."""
     install_verified_files(MODEL_RELEASE_ROOT, MODEL_ARTIFACTS, destination)
     install_alba_model(destination.parent / ALBA_DIRECTORY)
+    install_verified_files(CHOTU_URL_ROOT, CHOTU_ARTIFACTS, destination.parent / CHOTU_DIRECTORY)
     install_verified_files(PHONON_URL_ROOT, PHONON_ARTIFACTS, destination.parent / PHONON_DIRECTORY)
 
 
@@ -495,6 +517,7 @@ def install_verified_files(url_root: str, artifacts: dict[str, str], destination
             print(f"verified {target}")
             continue
 
+        target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_suffix(f"{target.suffix}.partial")
         partial.unlink(missing_ok=True)
         try:
@@ -2925,7 +2948,7 @@ def run_engine_loop(
     global AVAILABLE_VOICES
     try:
         AVAILABLE_VOICES = (
-            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE}
+            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
         ) - UNAVAILABLE_VOICES.keys()
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
@@ -3346,7 +3369,7 @@ def cli(argv: list[str] | None = None) -> int:
         "--voice",
         default="af_heart",
         type=_normalize_cli_voice,
-        help="voice ID, for example af_heart, piper_alba, phonon_default, or win_default",
+        help="voice ID, for example af_heart, chotu_af_heart, piper_alba, phonon_default, or win_default",
     )
     speak.add_argument("--gap-ms", type=int, help="pre-speech gap from 0 to 1500 ms")
     speak.add_argument("--source", help="short agent or session label")
@@ -3360,7 +3383,7 @@ def cli(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ignore messages already present when listening starts",
     )
-    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, and Phonon models")
+    setup = commands.add_parser("setup", help="download verified Kokoro, Alba, Chotu, and Phonon models")
     setup.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     commands.add_parser("status", help="print the current runtime status")
     commands.add_parser("pause", help="pause at the current audio sample")
