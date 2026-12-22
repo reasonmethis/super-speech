@@ -11,12 +11,12 @@ const RUNTIME_STATES = [
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 export type PlaybackRuntimeState = "holding" | "idle" | "paused" | "playing";
 
-export const ENGINE_STATUS_VERSION = 20 as const;
+export const ENGINE_STATUS_VERSION = 21 as const;
 export const AGENT_MESSAGE_TEXT_MAX = 4_000;
 
 const SPEECHICLE_ID = /^sp_[0-9a-f]{32}$/;
 const MUTATION_REQUEST_ID = /^[0-9a-f]{24}$/;
-const VOICE_ID = /^(?:[ab][fm]_[a-z0-9_]+|chotu_(?:af_bella|af_heart|af_nicole|am_adam|am_fenrir|am_michael|bf_emma|bm_lewis)|piper_alba|phonon_default|win_default)$/;
+const VOICE_ID = /^(?:(?:chotu_)?[ab][fm]_[a-z0-9_]+|piper_alba|phonon_default|win_default)$/;
 const SOURCE_LABEL_MAX = 80;
 const INBOX_PATH_MAX = 4_096;
 
@@ -74,6 +74,9 @@ export const ARCHIVED_VOICE_IDS: ReadonlySet<string> = new Set([
   "am_eric",
   "am_fenrir",
   "am_puck",
+  "chotu_af_nicole",
+  "chotu_am_adam",
+  "chotu_am_fenrir",
 ]);
 
 export function selectableVoiceOptions(

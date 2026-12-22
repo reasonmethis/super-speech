@@ -183,10 +183,12 @@ def test_chotu_uses_voice_accent_and_reuses_session(monkeypatch, voice, accent):
     kokoro.create.assert_not_called()
 
 
-def test_chotu_commits_sentence_boundaries_and_voice_vector():
+def test_chotu_commits_sentence_boundaries_and_voice_vector(tmp_path):
     model = speech_synthesizer.Chotu.__new__(speech_synthesizer.Chotu)
     model.vocab = {"I": 25, "ʧ": 133}
-    model.voices = {"chotu_af_heart": np.ones((1, 224), dtype=np.float32)}
+    model.voice_paths = {"chotu_af_heart": tmp_path / "af_heart.bin"}
+    vector = np.arange(224, dtype="<f4").reshape(1, 224)
+    vector.tofile(model.voice_paths["chotu_af_heart"])
     model.initial_state = {}
     model.session = Mock()
     model.session.get_outputs.return_value = [SimpleNamespace(name="audio")]
@@ -195,6 +197,24 @@ def test_chotu_commits_sentence_boundaries_and_voice_vector():
     inputs = model.session.run.call_args.args[1]
     np.testing.assert_array_equal(inputs["phoneme_chunk"], [[0, 25, 133, 0]])
     np.testing.assert_array_equal(inputs["commit_len"], [4])
-    assert inputs["voice_vec"] is model.voices["chotu_af_heart"]
+    np.testing.assert_array_equal(inputs["voice_vec"], vector)
     assert samples.shape == (4800,)
     assert rate == 24000
+
+
+def test_chotu_staged_model_renders_speech():
+    from kokoro_onnx import Tokenizer
+
+    models = Path(__file__).parents[1] / "app" / "build-resources" / "models"
+    directory = models / speech_synthesizer.CHOTU_DIRECTORY
+    if not directory.exists():
+        pytest.skip("Run app/scripts/stage_models.py to test the real Chotu model")
+    engine = load_engine("chotu_staged_engine")
+    for name, digest in engine.CHOTU_ARTIFACTS.items():
+        assert engine.file_hash(directory / name) == digest
+    synth = SpeechSynthesizer(SimpleNamespace(tokenizer=Tokenizer()), models)
+    samples, rate = synth.create("Hello there.", voice="chotu_af_heart", speed=1, lang="en-us")
+    assert rate == 24000
+    assert samples.ndim == 1 and samples.dtype == np.float32
+    assert np.isfinite(samples).all()
+    assert np.max(np.abs(samples)) > 0.01

@@ -63,7 +63,8 @@ same Queue and playback implementation.
 - Chotu-TTS v0.3 has eight voices. Pick Chotu Heart in the app or pass
   `--voice chotu_af_heart`. The other IDs are `chotu_af_bella`, `chotu_af_nicole`,
   `chotu_am_adam`, `chotu_am_fenrir`, `chotu_am_michael`, `chotu_bf_emma`, and
-  `chotu_bm_lewis`. Unprefixed names still select Kokoro.
+  `chotu_bm_lewis`. Enable extra voices for Nicole, Adam, and Fenrir.
+  Unprefixed names still select Kokoro.
 - Phonon is Gradium's Phonon 31m model with its stock voice, the voice
   WhisperPilot speaks with by default. It renders faster and with less CPU than
   Kokoro. It loads beside Kokoro on first use and stays loaded, adding about
