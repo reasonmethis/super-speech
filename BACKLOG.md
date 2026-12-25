@@ -54,7 +54,7 @@ items are future work, ordered by priority.
 - [x] Add mouse and keyboard reordering for recent History
 - [x] Change one item's voice and play the same text
 - Show when each Speechicle was queued, when it started, and when it finished
-- Preserve enough rendered audio history to make replay instant
+- [x] Preserve enough rendered audio history to make replay instant
 - Record completed, skipped, and cleared outcomes before labeling history as played
 - [x] Define queue-selection behavior in tests before changing the file protocol
 - [x] Return an engine-owned acknowledgement for selection and replay

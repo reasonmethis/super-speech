@@ -11,6 +11,7 @@
     "dev": "vite",
     "test": "node --test --experimental-strip-types electron/agent-inbox.test.ts electron/atomic-file.test.ts electron/engine-control.test.ts electron/engine-settings.test.ts electron/window-state.test.ts src/runtime.test.ts src/timeline-drag-model.test.ts",
     "test:drag": "npm run build && node scripts/smoke_drag.mjs",
+    "measure:speed": "node scripts/measure_speed.mjs",
     "test:installed": "node scripts/smoke_installed.mjs",
     "resources": "node scripts/prepare_resources.mjs",
     "prebuild": "npm run check",

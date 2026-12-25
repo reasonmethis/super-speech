@@ -51,8 +51,11 @@ Speechicle. A `piece` always means one smaller synthesis unit inside it.
 7. After the last piece finishes, the stored file moves from Queue to `spoken/`
    and appears in History
 
-Preparing smaller pieces reduces the delay before speech begins. The pieces do
-not become separate rows and do not change replay behavior.
+Preparing smaller pieces reduces the delay before speech begins. The first piece
+is often one sentence. Each later piece may be as long as the text before it and
+the first piece together, up to 250 characters, so it is usually ready before the
+speech reaches it. The pieces do not become separate rows and do not change
+replay behavior.
 
 ## Stored data
 
@@ -156,9 +159,18 @@ the app never reads half a snapshot. Short Windows replacement collisions are
 retried. A persistent failure creates `status.failed`; the app then stops
 trusting the previous snapshot.
 
+While it plays, the engine publishes the elapsed time four times a second. A
+command publishes its result at once. Otherwise the engine publishes once a
+second, only to show that it is alive.
+
+Electron main watches the file and sends the window each status in which
+something visible changed. The window also asks for the status every five
+seconds, in case a change was missed. It keeps the nodes of rows that did not
+change, so an update costs only the rows that did.
+
 Load more asks the control endpoint to grow that same History view by 50 rows.
 The engine keeps the larger limit until restart and acknowledges it with a
-published snapshot. Polls, mutation results, reply lookup, and the bottom-of-
+published snapshot. Status updates, mutation results, reply lookup, and the bottom-of-
 History drag target all use this one view. The renderer does not merge a second
 list of older rows into changing playback state.
 
@@ -277,6 +289,24 @@ The manual composer's default voice is a local UI preference, not an override
 for agents. Agent commands still choose their own voice. Turning off extra
 voices resets an archived manual default to Heart.
 
+### Rendered audio that is kept
+
+The synthesizer keeps the last 64 MB of rendered pieces in memory, about eleven
+minutes of speech. Hearing a reply again, or playing a Waiting row after a
+reorder dropped its rendered pieces, then needs no new synthesis. Audio is kept
+per voice and text. It is lost when the engine exits. The Windows voice is not
+kept, because the user can change it in Control Panel at any time.
+
+When the pointer rests on a History row, or the row is clicked or focused, the
+window sends `prepare` with its ID to the control endpoint. The worker renders
+that row's first piece if it has nothing else to do, so a Play that follows
+starts sooner.
+
+Work that nobody waits for any more must not delay what the user just asked for.
+Kokoro and Chotu renderings can be ended within milliseconds, so the engine ends
+a preparation when real work arrives, and ends the rest of a row's rendering
+when a command takes its place.
+
 ## Commands and saved timeline changes
 
 Headless callers send commands through the engine CLI. Electron sends desktop
@@ -284,6 +314,12 @@ commands to an authenticated loopback endpoint owned by the already-running
 engine. This avoids starting a Python process for each click while keeping
 command behavior in Python. The endpoint file includes a random token and the
 owning process ID, so Electron rejects stale endpoints after an engine restart.
+
+The player and the worker wait for a signal, not for the next look at the disk.
+A command from the window sets it inside the engine. `speak` runs in its own
+process, so after it has stored the speech it sends `wake` to the endpoint. Both
+threads still look every 200 ms, so speech starts even if that signal is lost or
+the running engine is older than the command.
 
 Pause and Resume use an ordered `PAUSE` marker, so paused Current speech and an
 empty Holding timeline stay paused across an engine restart. Skip, Stop, and
@@ -366,6 +402,14 @@ Preparation runs before normal work:
 
 Agent commands wait for startup checks to finish before touching the timeline.
 
+The engine then answers commands and publishes its normal state while the voice
+model, the slowest part of startup, still loads on the worker thread. Speech
+queued meanwhile becomes Current and starts once the model is ready. A model that
+cannot load stops the engine with the error in its log.
+
+The window opens before the engine starts and shows the rows of the last stored
+status. A command sent from it before the engine answers waits up to 20 seconds.
+
 `TimelineStorage` uses one thread lock and one cross-process `timeline.lock` for
 changes that must agree across several files. Normal enqueue reads only the
 small counter and writes Queue, so its lock time does not grow with History.
@@ -395,7 +439,8 @@ checked status and sends commands through Electron main.
 - `skills/super-speech/engine/file_lock.py` provides the small cross-process lock
   used by the engine and timeline storage
 - `skills/super-speech/engine/engine_control.py` owns the authenticated local
-  endpoint and audio-state acknowledgement
+  endpoint and audio-state acknowledgement. `control_http.py` is its HTTP part,
+  which only a running engine loads
 - `skills/super-speech/engine/super_speech_engine.py` owns synthesis, playback,
   commands, engine lifecycle, and status
 - `skills/super-speech/engine/pauseable_audio.py` owns sample-accurate pause and
