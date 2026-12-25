@@ -208,6 +208,26 @@ def test_a_text_that_takes_over_from_a_skipped_one_does_not_chime_again(
     assert [name for name, _at in desk.spoken] == [second.name]
 
 
+def test_deleting_the_held_text_leaves_the_next_waiting_without_another_chime(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(desk.engine, "engine_is_running", lambda: True)
+    first, second = desk.queue(1), desk.queue(2)
+    desk.film = lambda now: now < 20
+
+    def delete() -> None:
+        request_mutation(desk.engine, "archive", id=speechicle_id(desk.engine, first))
+
+    desk.actions = [(5.0, delete)]
+    desk.say(first)
+    desk.say(second)
+
+    assert [name for name, _ in desk.spoken] == [second.name]
+    assert desk.spoken[0][1] > 20
+    assert (desk.engine.SPOKEN / first.name).exists()
+    assert len(desk.chimes) == 1
+
+
 def test_a_new_wait_after_speech_chimes_again(desk: Desk) -> None:
     first, second = desk.queue(1), desk.queue(2)
     desk.film = lambda now: now < 10 or 12 < now < 20

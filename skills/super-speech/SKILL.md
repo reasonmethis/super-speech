@@ -192,11 +192,11 @@ Run commands through the same platform launcher used for `speak`:
 | `play <id> [--voice VOICE]` | Play one exact Speechicle, optionally with another voice |
 | `move <id> [before-id]` | Reorder a Waiting Speechicle |
 | `move-history <id> [before-id]` | Reorder a recent History Speechicle |
-| `archive <id>` | Move one Waiting Speechicle into History |
+| `archive <id>` | Move a Waiting row or Current held for quiet into History |
 | `delete <id>` | Permanently remove one History Speechicle |
 | `skip` | Archive Current and continue |
 | `clear` | Stop and archive Current plus Waiting |
-| `stop` | Finish Current and stop the engine |
+| `stop` | Finish Current and stop, or stop at once if waiting for quiet |
 | `interrupt` | Stop playback and the engine immediately |
 
 Treat IDs as random strings that must be copied exactly. Copy an ID from

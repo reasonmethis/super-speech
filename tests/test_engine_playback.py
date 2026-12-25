@@ -2707,7 +2707,7 @@ def test_interrupt_keeps_a_speechicle_queued_only_while_a_piece_waits_for_quiet(
     assert not state.stop.is_set()
 
 
-def test_stop_while_a_later_piece_waits_for_quiet_lets_the_speechicle_finish(
+def test_stop_while_a_later_piece_waits_for_quiet_leaves_it_queued(
     tmp_path: Path,
 ) -> None:
     engine = load_engine("super_speech_engine_piece_quiet_stop")
@@ -2737,6 +2737,8 @@ def test_stop_while_a_later_piece_waits_for_quiet_lets_the_speechicle_finish(
         hold_for_quiet=True,
     )
 
-    assert outcome == "done"
-    assert FinishingStream.started == ["start"]
-    assert state.saw_stop
+    assert FinishingStream.started == []
+    assert outcome == "stop"
+    assert engine.finish_chunk_playback(path, outcome, False, state)
+    assert path.exists()
+    assert not engine.STOP.exists()

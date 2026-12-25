@@ -186,11 +186,9 @@ Each later piece of any other Speechicle waits the same way before it starts.
 The gap while the next piece is prepared can pass one second, and another app
 that waits for quiet may start speaking in it. Without this wait, both would
 speak at once. The engine's own speech never counts, so a short gap between its
-pieces does not make it wait. Stop during this wait still lets the Speechicle
-finish, as it does during playback, so the engine stops only after the other app
-has gone quiet. A later Play or newly queued speech cancels the Stop. Skip and
-Interrupt end the wait at once. After Interrupt the Speechicle stays queued, so
-the next engine reads it from its beginning.
+pieces does not make it wait. Skip, Stop and Interrupt end the wait at once.
+Stop and Interrupt leave the Speechicle queued, so the next engine reads it
+from its beginning. Stop during playback still lets speech finish.
 
 ### The waiting chime
 

@@ -55,7 +55,7 @@ class MoveMutation:
 
 @dataclass(frozen=True)
 class ArchiveMutation:
-    """Move one Waiting Speechicle to History."""
+    """Move a Waiting Speechicle or Current held for quiet to History."""
 
     request_id: str
     id: str

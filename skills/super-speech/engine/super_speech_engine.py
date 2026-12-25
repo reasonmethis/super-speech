@@ -20,7 +20,7 @@ so it does not start a Python process for each click. Both paths call the same
 command functions. The first Speechicle in Queue is Current. Signal files in
 BASE are the engine's private process protocol:
   PAUSE      - pause immediately; keep the current sample position until removed
-  STOP       - finish Current if playback began, or exit before it starts
+  STOP       - finish Current, or exit immediately while waiting for quiet
   INTERRUPT  - stop playback immediately and exit
   SKIP       - stop Current and its remaining pieces, archive it,
                continue with next
@@ -214,7 +214,7 @@ SPLIT_CHARS = int(os.environ.get("SUPER_SPEECH_SPLIT_CHARS", "250"))
 
 SILENT = bool(os.environ.get("SUPER_SPEECH_SILENT"))
 
-STATUS_VERSION = 22
+STATUS_VERSION = 23
 STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
@@ -2215,14 +2215,21 @@ def apply_archive_mutation(
     buf: "queue.Queue[BufferedPiece]",
     st: State,
     request: ArchiveMutation,
-) -> None:
-    """Move one Waiting row to History without changing Current."""
-    ordered, source = timeline.waiting_source(request.id)
+) -> Literal["select"] | None:
+    """Move a Waiting row or Current held for quiet to History."""
+    ordered, source = timeline.waiting_source(
+        request.id, include_current=st.waiting_for_quiet
+    )
     current_name = ordered[0].name
     if not archive(source):
         raise RuntimeError(f"could not archive Waiting Speechicle: {request.id}")
+    if source == ordered[0]:
+        invalidate_claim(st, current_name)
+        clear_current_playback(st, current_name)
+        return "select"
     discarded = _finish_waiting_mutation(buf, st, current_name)
     log(f"QUEUE archive {source.name}; discarded {discarded} banked piece(s)")
+    return None
 
 
 def apply_waiting_move_mutation(
@@ -2287,7 +2294,7 @@ def process_mutation_requests(
 ) -> MutationEffect | None:
     """Apply claimable mutations in order and return their playback effect.
 
-    A Play that restarts playback returns `select`; Clear returns `clear`. The
+    Replacing Current returns `select`; Clear returns `clear`. The
     later of those commands replaces the earlier result. With neither, a Queue
     change returns `queue_changed`; no relevant change returns `None`.
     """
@@ -2379,12 +2386,14 @@ def process_mutation_requests(
                     if queue_changed:
                         effect = effect or "queue_changed"
             elif isinstance(request, ArchiveMutation):
-                apply_archive_mutation(buf, st, request)
-                effect = effect or "queue_changed"
+                archive_effect = apply_archive_mutation(buf, st, request)
+                effect = archive_effect or effect or "queue_changed"
             elif isinstance(request, DeleteMutation):
                 apply_delete_mutation(request)
             else:
                 assert_never(request)
+            if effect in {"select", "clear"}:
+                st.waiting_for_quiet = False
             finalize_accepted_command(
                 request.command_sequence,
                 st,
@@ -2842,6 +2851,8 @@ def play_one(
                 st.saw_stop = True
             if st.saw_stop:
                 reject_pending_requests("engine is stopping", st)
+                if stream is None and consume_ordered_marker(STOP):
+                    return "stop"
             if st.stop.is_set():
                 return "fatal"
             if consume_control(SKIP):
@@ -2904,7 +2915,7 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
         # Speechicle keeps its filename, so clearing by filename would undo that
         return True
     # A Speechicle still waiting for quiet stays queued, so the next engine reads it
-    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held"}
+    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held", "stop"}
     released = keeps_file or archive(path)
     with st.lock:
         if released:
@@ -3143,6 +3154,9 @@ def run_engine_loop(
 
             if outcome in {"interrupt", "interrupt_while_held"}:
                 log("exiting on interrupt")
+                return
+            if outcome == "stop":
+                log("exiting on stop while waiting for quiet")
                 return
             if st.saw_stop and (buffered.is_last_piece or outcome == "skip"):
                 if consume_continue(st):
@@ -3453,10 +3467,10 @@ def cli(argv: list[str] | None = None) -> int:
         help="History Speechicle ID to insert before; omit to move it last on screen",
     )
     archive_command = commands.add_parser(
-        "archive", help="move one Waiting Speechicle to History"
+        "archive", help="move a Waiting row or Current held for quiet to History"
     )
     archive_command.add_argument(
-        "speechicle_id", help="Waiting Speechicle ID from status output"
+        "speechicle_id", help="Speechicle ID from status output"
     )
     delete_command = commands.add_parser(
         "delete", help="permanently delete one History Speechicle"
@@ -3468,7 +3482,7 @@ def cli(argv: list[str] | None = None) -> int:
     mutate.add_argument("mutation_json", help=argparse.SUPPRESS)
     commands.add_parser("skip", help="skip the current Speechicle")
     commands.add_parser("clear", help="move Current and Waiting speech to History")
-    commands.add_parser("stop", help="finish the current Speechicle and stop")
+    commands.add_parser("stop", help="finish Current and stop, or stop now if waiting for quiet")
     commands.add_parser("interrupt", help="stop playback and the engine immediately")
 
     args = parser.parse_args(argv)

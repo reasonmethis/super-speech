@@ -30,6 +30,7 @@ import {
   statusAfterTransientRead,
   statusForEngineProcess,
   timelineItems,
+  timelineRowActions,
   type EngineStatus,
   type RuntimeStatus,
 } from "./runtime.ts";
@@ -110,6 +111,15 @@ function currentItem(
     ...overrides,
   };
 }
+
+test("Current offers Play and Delete while it waits for quiet", () => {
+  const speaking = liveRuntime({ state: "playing", current: currentItem(1) });
+  const held = { ...speaking, waiting_for_quiet: true as const };
+  assert.deepEqual(timelineRowActions("current", held), { play: true, restart: true, archive: true });
+  assert.equal(timelineRowActions("current", speaking).archive, false);
+  assert.equal(timelineRowActions("current", speaking).play, false);
+  assert.equal(timelineRowActions("current", { ...held, state: "paused" }).play, false);
+});
 
 test("the window learns from the engine status that Current waits for quiet", () => {
   const written = {
@@ -254,7 +264,7 @@ test("an incompatible external engine cannot leave the app loading forever", () 
 });
 
 test("accepts a complete current-version status", () => {
-  assert.equal(ENGINE_STATUS_VERSION, 22);
+  assert.equal(ENGINE_STATUS_VERSION, 23);
   assert.equal(parseEngineStatus(status), status);
 });
 
