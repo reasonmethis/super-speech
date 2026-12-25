@@ -27,7 +27,7 @@ SOUNDS = [
     (
         "three-steps",
         "Three steps",
-        "Three soft notes going up, like a small question. This one is in the build.",
+        "Three soft notes going up, like a small question. Super Speech uses this one unless you choose another.",
         CHIME,
     ),
     (
@@ -129,8 +129,8 @@ PAGE = """<!doctype html>
   button { margin: 0 .5rem .3rem 0; padding: .55rem 1rem; border: 1px solid var(--accent); border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
   button.playing { background: var(--accent); color: #fff; }
 </style>
-<h1>This page decides which chime Super Speech plays when another app's sound keeps it from speaking.</h1>
-<p>Set the volume you use for a film. "Over a film" plays five seconds of made-up film sound, with the chime after two seconds.</p>
+<h1>Your choice decides which chime Super Speech plays when a reply is ready but has to wait for another app's sound.</h1>
+<p>Set the volume you use for a film. "Over a film" plays five seconds of made-up film sound, with the chime after two seconds. The page does not save a choice: just say the name of the one you want.</p>
 __SECTIONS__
 <script>
   let current = null;
@@ -146,9 +146,13 @@ __SECTIONS__
     button.addEventListener("click", () => {
       stop();
       audio.currentTime = 0;
-      current = { audio, button };
+      const started = { audio, button };
+      current = started;
       button.classList.add("playing");
-      audio.play();
+      // Another click ends a sound that is still starting, which is no error
+      audio.play().catch(() => {
+        if (current === started) stop();
+      });
     });
   }
 </script>
