@@ -46,12 +46,36 @@
       </header>
 
       <section id="playback-card" class="playback-card">
-        <div class="status-line" role="status" aria-live="polite">
-          <span id="status-dot" class="status-dot"></span>
-          <span id="status-label">Connecting</span>
+        <div class="playback-header">
+          <button
+            id="playback-toggle"
+            class="playback-toggle"
+            type="button"
+            aria-expanded="true"
+            aria-controls="playback-copy metadata-row"
+            aria-label="Collapse playback panel"
+          >
+            <span class="playback-toggle-chevron" aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="m6 4 4 4-4 4" /></svg>
+            </span>
+            <span class="playback-header-summary">
+              <span class="status-line">
+                <span id="status-dot" class="status-dot"></span>
+                <span id="status-label">Connecting</span>
+                <span id="collapsed-meta" class="collapsed-meta is-hidden"></span>
+              </span>
+              <span id="collapsed-preview" class="collapsed-preview is-hidden"></span>
+            </span>
+          </button>
+          <button
+            id="playback-secondary-action"
+            class="playback-secondary-action is-hidden"
+            type="button"
+          ></button>
         </div>
+        <span id="status-live" class="sr-only" role="status" aria-live="polite">Connecting</span>
 
-        <div class="playback-control">
+        <div id="playback-control" class="playback-control">
           <div class="ambient-ring" aria-hidden="true">
             <div class="ring ring-one"></div>
             <div class="ring ring-two"></div>

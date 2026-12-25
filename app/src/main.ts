@@ -3,6 +3,7 @@ import {
   ARCHIVED_VOICE_IDS,
   ENGINE_STATUS_VERSION,
   INITIAL_STATUS,
+  PLAYBACK_COLLAPSED_STORAGE_KEY,
   VOICE_OPTIONS,
   adoptTimelineSnapshot,
   clearedTimeline,
@@ -10,7 +11,10 @@ import {
   defaultComposerVoice,
   isWaitingForQuiet,
   moveSpeechicleItemBefore,
+  parsePlaybackCollapsed,
+  playbackCollapsedMeta,
   playbackPresentation,
+  playbackSecondaryAction,
   playbackStateForBoundary,
   selectableVoiceOptions,
   replyTargets,
@@ -18,6 +22,7 @@ import {
   timelineRowActions,
   type PendingPlayback,
   type PlaybackPresentation,
+  type PlaybackSecondaryAction,
   type RuntimeStatus,
   type TimelineItem,
   type TimelineMutation,
@@ -81,8 +86,13 @@ const demoStatus: RuntimeStatus = {
 
 const playbackButton = requiredElement<HTMLButtonElement>("playback-button");
 const playbackIcon = requiredElement<HTMLSpanElement>("playback-icon");
+const playbackToggle = requiredElement<HTMLButtonElement>("playback-toggle");
+const playbackSecondaryActionButton = requiredElement<HTMLButtonElement>("playback-secondary-action");
 const statusDot = requiredElement<HTMLSpanElement>("status-dot");
 const statusLabel = requiredElement<HTMLSpanElement>("status-label");
+const statusLive = requiredElement<HTMLSpanElement>("status-live");
+const collapsedMeta = requiredElement<HTMLSpanElement>("collapsed-meta");
+const collapsedPreview = requiredElement<HTMLSpanElement>("collapsed-preview");
 const playbackCard = requiredElement<HTMLElement>("playback-card");
 const playbackCopy = requiredElement<HTMLDivElement>("playback-copy");
 const playbackTitle = requiredElement<HTMLHeadingElement>("playback-title");
@@ -220,6 +230,9 @@ let pendingSpeechicleExpansion: PendingSpeechicleExpansion | null = null;
 let openMenu: OpenMenuState | null = null;
 let revealedCurrentItemId: string | null = null;
 let ringSettlingAnimations: Animation[] = [];
+let playbackCollapsed = parsePlaybackCollapsed(
+  localStorage.getItem(PLAYBACK_COLLAPSED_STORAGE_KEY),
+);
 let playbackExpanded = false;
 let lastFollowedPieceKey: string | null = null;
 let composerOpen = false;
@@ -495,6 +508,36 @@ function setPlaybackExpanded(expanded: boolean): void {
   }
 }
 
+function setPlaybackCollapsed(collapsed: boolean): void {
+  playbackCollapsed = collapsed;
+  localStorage.setItem(PLAYBACK_COLLAPSED_STORAGE_KEY, String(collapsed));
+  if (collapsed) {
+    if (playbackExpanded) {
+      setPlaybackExpanded(false);
+    }
+    if (composerOpen) {
+      closeComposer(false);
+    }
+  }
+}
+
+function secondaryActionIconMarkup(action: Exclude<PlaybackSecondaryAction, null>): string {
+  if (action === "expand") {
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 8.8 7.2M6.5 13.5h-4v-4M2.5 13.5l4.7-4.7" /></svg>';
+  }
+  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.7-7.5Z" /></svg>';
+}
+
+function openComposer(): void {
+  composerOpen = true;
+  if (!composerText.value) {
+    composerVoiceId = defaultVoiceId;
+    composerStatus.textContent = "";
+  }
+  render(currentStatus);
+  requestAnimationFrame(() => composerText.focus());
+}
+
 function renderCurrentSpeechText(
   fallback: string,
   current: RuntimeStatus["current"],
@@ -625,11 +668,15 @@ function render(status: RuntimeStatus): void {
   setPlaybackState(presentation.state);
 
   statusDot.className = `status-dot state-${presentation.state}`;
-  statusLabel.textContent = commandStatus.textContent || (
+  const statusText = commandStatus.textContent || (
     presentation.state === "playing" && isWaitingForQuiet(displayedStatus)
       ? "Waiting for quiet"
       : copy.label
   );
+  statusLabel.textContent = statusText;
+  if (statusLive.textContent !== statusText) {
+    statusLive.textContent = statusText;
+  }
   playbackTitle.textContent = copy.title;
   currentText.classList.toggle("is-hidden", showComposer);
   speechComposer.classList.toggle("is-hidden", !showComposer);
@@ -648,6 +695,46 @@ function render(status: RuntimeStatus): void {
     if (restoreFocus) {
       speechicleList.focus({ preventScroll: true });
     }
+  }
+  const visuallyCollapsed = playbackCollapsed && !playbackExpanded;
+  playbackCard.classList.toggle("is-collapsed", visuallyCollapsed);
+  playbackCard.classList.toggle("is-composing", visuallyCollapsed && showComposer);
+  playbackToggle.setAttribute("aria-expanded", String(!visuallyCollapsed));
+  playbackToggle.setAttribute(
+    "aria-label",
+    visuallyCollapsed ? "Expand playback panel" : "Collapse playback panel",
+  );
+  const current = presentation.item;
+  const metaText = playbackCollapsedMeta(current, formatVoice);
+  collapsedMeta.textContent = metaText ? `· ${metaText}` : "";
+  collapsedMeta.classList.toggle("is-hidden", !metaText);
+  const previewText = followedCurrent
+    ? currentPieceSegments(followedCurrent)?.current ?? copy.body
+    : current?.text ?? copy.title;
+  collapsedPreview.textContent = previewText;
+  collapsedPreview.classList.toggle("is-hidden", !previewText);
+  const secondaryAction = playbackSecondaryAction(canExpand, canCompose);
+  playbackSecondaryActionButton.classList.toggle("is-hidden", secondaryAction === null);
+  if (secondaryAction !== null) {
+    if (playbackSecondaryActionButton.dataset.action !== secondaryAction) {
+      playbackSecondaryActionButton.dataset.action = secondaryAction;
+      playbackSecondaryActionButton.innerHTML = secondaryActionIconMarkup(secondaryAction);
+    }
+    const secondaryLabel = secondaryAction === "expand"
+      ? "Expand current speech text"
+      : composerOpen
+        ? "Close speech composer"
+        : "Type a Speechicle";
+    playbackSecondaryActionButton.setAttribute("aria-label", secondaryLabel);
+    playbackSecondaryActionButton.title = secondaryLabel;
+    playbackSecondaryActionButton.setAttribute(
+      "aria-expanded",
+      String(secondaryAction === "compose" ? composerOpen : playbackExpanded),
+    );
+    playbackSecondaryActionButton.disabled = secondaryAction === "compose" && composerSending;
+  } else {
+    delete playbackSecondaryActionButton.dataset.action;
+    playbackSecondaryActionButton.removeAttribute("aria-expanded");
   }
   if (canExpand) {
     playbackCopy.tabIndex = 0;
@@ -705,7 +792,6 @@ function render(status: RuntimeStatus): void {
     playbackIcon.innerHTML = playbackIconMarkup(presentation.state);
   }
 
-  const current = presentation.item;
   metadataRow.classList.toggle("is-hidden", !current);
   voicePill.classList.toggle("is-hidden", !current);
   sourcePill.classList.toggle("is-hidden", !current?.source);
@@ -2138,6 +2224,7 @@ async function refreshStatus(): Promise<void> {
       engine_running: false,
     }));
     statusLabel.textContent = "Disconnected";
+    statusLive.textContent = "Disconnected";
   }
 }
 
@@ -2198,11 +2285,35 @@ function closeComposer(restoreFocus: boolean): void {
   composerOpen = false;
   render(currentStatus);
   if (restoreFocus) {
-    currentText.focus({ preventScroll: true });
+    (playbackCollapsed ? playbackSecondaryActionButton : currentText).focus({
+      preventScroll: true,
+    });
   }
 }
 
 playbackButton.addEventListener("click", () => void runPlaybackAction());
+playbackToggle.addEventListener("click", () => {
+  if (playbackExpanded) {
+    setPlaybackExpanded(false);
+    setPlaybackCollapsed(true);
+  } else {
+    setPlaybackCollapsed(!playbackCollapsed);
+  }
+  render(currentStatus);
+});
+playbackSecondaryActionButton.addEventListener("click", () => {
+  const action = playbackSecondaryActionButton.dataset.action;
+  if (action === "expand" && playbackCopy.dataset.expandable === "true") {
+    setPlaybackExpanded(true);
+    render(currentStatus);
+  } else if (action === "compose") {
+    if (composerOpen) {
+      closeComposer(true);
+    } else {
+      openComposer();
+    }
+  }
+});
 
 composerText.addEventListener("input", () => {
   composerStatus.textContent = "";
@@ -2322,13 +2433,7 @@ playbackCopy.addEventListener("click", () => {
 });
 currentText.addEventListener("click", () => {
   if (currentText.dataset.composable === "true") {
-    composerOpen = true;
-    if (!composerText.value) {
-      composerVoiceId = defaultVoiceId;
-      composerStatus.textContent = "";
-    }
-    render(currentStatus);
-    requestAnimationFrame(() => composerText.focus());
+    openComposer();
   }
 });
 playbackCopy.addEventListener("keydown", (event) => {
@@ -2470,8 +2575,10 @@ window.addEventListener("keydown", (event) => {
     closeComposer(true);
     if (playbackExpanded) {
       setPlaybackExpanded(false);
-      playbackCopy.focus({ preventScroll: true });
       render(currentStatus);
+      (playbackCollapsed ? playbackSecondaryActionButton : playbackCopy).focus({
+        preventScroll: true,
+      });
     }
   }
 });
@@ -2482,7 +2589,11 @@ document.addEventListener("pointerdown", (event) => {
   }
   const isInComposerVoiceMenu = (openMenu?.kind === "composer-voice" || openMenu?.kind === "composer-inbox") &&
     target.closest("#voice-menu");
-  if (composerOpen && !target.closest("#speech-composer") && !isInComposerVoiceMenu) {
+  if (
+    composerOpen &&
+    !target.closest("#speech-composer, #playback-secondary-action, #playback-toggle") &&
+    !isInComposerVoiceMenu
+  ) {
     closeComposer(false);
   }
   const openMenuSelector = openMenu?.kind === "action"
