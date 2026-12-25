@@ -400,7 +400,8 @@ The engine then answers commands and publishes its normal state while the voice
 model, the slowest part of startup, still loads on the worker thread. Speech
 queued meanwhile becomes Current and starts once the model is ready. If the
 model cannot load within two minutes, or synthesis fails for good, the engine
-stops with the error in its log, and the app starts another.
+stops with the error in its log. The app starts another; without the app, the
+next command does.
 
 The window opens before the engine starts and shows the rows of the last stored
 status. A command sent from it before the engine answers waits up to 20 seconds.

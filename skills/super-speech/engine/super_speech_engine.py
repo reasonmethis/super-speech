@@ -208,7 +208,8 @@ PHONON_ARTIFACTS = {
 DEFAULT_VOICE = "af_bella"
 AVAILABLE_VOICES: set[str] = set()  # populated by list_voices() when the engine starts
 POLL_INTERVAL = 0.2   # idle poll cadence
-# The app restarts an engine that stopped, so a load that never ends must stop it
+# A load that never ends must stop the engine: the app, or the next spoken reply without
+# the app, starts another
 MODEL_LOAD_TIMEOUT_S = 120
 FILE_POLL_S = 0.01    # how often to look for a file another thread or process writes
 IDLE_STATUS_S = 1.0   # how often to publish a status that only says the engine lives

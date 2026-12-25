@@ -691,7 +691,8 @@ function render(status: RuntimeStatus): void {
     (presentation.state === "playing" && silentCurrentLabel(displayedStatus)) || copy.label
   );
   statusLabel.textContent = statusText;
-  if (statusLive.textContent !== statusText) {
+  // Every reply starts with "Preparing", so a screen reader would read it over the speech
+  if (statusText !== "Preparing" && statusLive.textContent !== statusText) {
     statusLive.textContent = statusText;
   }
   playbackTitle.textContent = copy.title;
