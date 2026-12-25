@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import base64
 import ctypes
+from functools import lru_cache
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import sysconfig
-import tarfile
-import tempfile
-import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -91,6 +88,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {{
 
 def install_alba_model(destination: Path) -> None:
     """Install the pinned Piper bundle, including its phonemizer data and notices."""
+    import shutil
+    import tarfile
+    import tempfile
+    import urllib.request
+
     marker = destination / "archive.sha256"
     if marker.is_file() and marker.read_text() == ALBA_SHA256:
         return
@@ -173,6 +175,7 @@ class Chotu:
             f"chotu_{path.stem}": path
             for path in (directory / "voices").glob("*.bin")
         }
+        self._voice_vecs: dict[str, NDArray[np.float32]] = {}
         # The streaming graph expects attention caches, positions and vocoder
         # history. Each independent piece starts at zero, even after a voice change
         self.initial_state = {
@@ -200,11 +203,17 @@ class Chotu:
         # Zero marks both sentence boundaries. Commit every token since there
         # is no following window that needs lookahead from this piece
         tokens = np.array([[0, *ids, 0]], dtype=np.int64)
+        voice_vecs = getattr(self, "_voice_vecs", None)
+        voice_vec = voice_vecs.get(voice) if voice_vecs is not None else None
+        if voice_vec is None:
+            # Each speaker file holds 224 little-endian floats for one batch row
+            voice_vec = np.fromfile(self.voice_paths[voice], dtype="<f4").reshape(1, 224)
+            if voice_vecs is not None:
+                voice_vecs[voice] = voice_vec
         audio, = self.session.run([self.session.get_outputs()[0].name], {
             **self.initial_state,
             "phoneme_chunk": tokens,
-            # Each speaker file holds 224 little-endian floats for one batch row
-            "voice_vec": np.fromfile(self.voice_paths[voice], dtype="<f4").reshape(1, 224),
+            "voice_vec": voice_vec,
             "commit_len": np.array([tokens.shape[1]], dtype=np.int64),
         })
         # Remove the model's boundary pauses before the player adds its own gap
@@ -212,12 +221,10 @@ class Chotu:
         return samples, 24000
 
 
-def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.float32]:
-    """Lift speech presence with the same Q=0.5 high shelf as FFmpeg's highshelf."""
+@lru_cache(maxsize=8)
+def _phonon_high_shelf_kernel(rate: int) -> NDArray[np.float32]:
     import numpy as np
 
-    if not samples.size:
-        return samples
     # At Q=0.5 the shelf factors into two identical first-order shelves.
     # Each gets half the dB boost. Prewarp the midpoint for the bilinear transform.
     boost = 10 ** (PHONON_SHELF_DB / 40)
@@ -229,8 +236,16 @@ def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.fl
     # once so NumPy can filter the piece without a Python loop over audio frames.
     tail = (1 - first) * (1 - pole) * pole ** np.arange(32)
     stage = np.r_[first, tail]
-    kernel = np.convolve(stage, stage).astype(np.float32)
-    return np.convolve(samples, kernel)[:len(samples)]
+    return np.convolve(stage, stage).astype(np.float32)
+
+
+def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.float32]:
+    """Lift speech presence with the same Q=0.5 high shelf as FFmpeg's highshelf."""
+    import numpy as np
+
+    if not samples.size:
+        return samples
+    return np.convolve(samples, _phonon_high_shelf_kernel(rate))[:len(samples)]
 
 
 class SpeechSynthesizer:

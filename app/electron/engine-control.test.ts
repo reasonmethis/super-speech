@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  clearEngineControlCache,
   parseEngineControlEndpoint,
   parsePlaybackControlAck,
   runEngineControl,
+  subscribeEngineEvents,
 } from "./engine-control.ts";
 
 const ENGINE_PID = 123;
@@ -112,6 +114,57 @@ test("sends authenticated commands to the running engine endpoint", async () => 
     );
     assert.deepEqual(requests, [{ command: "pause" }]);
   } finally {
+    clearEngineControlCache(runtime);
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+test("streams status snapshots from /v1/events", async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), "super-speech-events-"));
+  const token = "c".repeat(64);
+  const server = createServer((request, response) => {
+    assert.equal(request.url, "/v1/events");
+    assert.equal(request.headers.authorization, `Bearer ${token}`);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ state: "idle", timeline_revision: 1 })}\n\n`);
+    response.write(`data: ${JSON.stringify({ state: "playing", timeline_revision: 2 })}\n\n`);
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert(address && typeof address === "object");
+    await writeFile(
+      path.join(runtime, "control.json"),
+      JSON.stringify({
+        version: 1,
+        engine_pid: ENGINE_PID,
+        port: address.port,
+        token,
+      }),
+    );
+
+    const events: unknown[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const sub = subscribeEngineEvents(
+        runtime,
+        ENGINE_PID,
+        (snapshot) => events.push(snapshot),
+        () => resolve(),
+      );
+      if (!sub) {
+        reject(new Error("subscription was not created"));
+      }
+    });
+    assert.deepEqual(events, [
+      { state: "idle", timeline_revision: 1 },
+      { state: "playing", timeline_revision: 2 },
+    ]);
+  } finally {
+    clearEngineControlCache(runtime);
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });

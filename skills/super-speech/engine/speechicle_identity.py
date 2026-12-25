@@ -14,6 +14,7 @@ import secrets
 import time
 from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
@@ -73,19 +74,7 @@ class SpeechicleFilename:
         """Parse one exact canonical filename without accepting normalized variants."""
         if not isinstance(name, str):
             raise TypeError("speech filename must be a string")
-        match = SPEECHICLE_FILENAME_PATTERN.fullmatch(name)
-        if match is None:
-            raise ValueError("speech filename is not canonical")
-        gap = match.group("gap_ms")
-        parsed = cls(
-            int(match.group("sequence")),
-            match.group("public_id"),
-            match.group("voice"),
-            int(gap) if gap is not None else None,
-        )
-        if parsed.render() != name:
-            raise ValueError("speech filename is not canonical")
-        return parsed
+        return _parse_speechicle_filename(name)
 
     def render(self) -> str:
         gap = f"-g{self.gap_ms}" if self.gap_ms is not None else ""
@@ -93,6 +82,23 @@ class SpeechicleFilename:
 
     def with_voice(self, voice: str) -> SpeechicleFilename:
         return SpeechicleFilename(self.sequence, self.public_id, voice, self.gap_ms)
+
+
+@lru_cache(maxsize=4096)
+def _parse_speechicle_filename(name: str) -> SpeechicleFilename:
+    match = SPEECHICLE_FILENAME_PATTERN.fullmatch(name)
+    if match is None:
+        raise ValueError("speech filename is not canonical")
+    gap = match.group("gap_ms")
+    parsed = SpeechicleFilename(
+        int(match.group("sequence")),
+        match.group("public_id"),
+        match.group("voice"),
+        int(gap) if gap is not None else None,
+    )
+    if parsed.render() != name:
+        raise ValueError("speech filename is not canonical")
+    return parsed
 
 
 @dataclass(frozen=True, slots=True)
