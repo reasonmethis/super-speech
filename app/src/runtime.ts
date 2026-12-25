@@ -92,6 +92,38 @@ export function defaultComposerVoice(saved: string | null, allowExtraVoices: boo
   return selectableVoiceOptions(allowExtraVoices).find(([id]) => id === saved)?.[0] ?? "af_heart";
 }
 
+export const PLAYBACK_COLLAPSED_STORAGE_KEY = "super-speech-playback-collapsed";
+
+export type PlaybackSecondaryAction = "expand" | "compose" | null;
+
+export function parsePlaybackCollapsed(saved: string | null): boolean {
+  return saved === "true";
+}
+
+export function playbackSecondaryAction(
+  canExpand: boolean,
+  canCompose: boolean,
+): PlaybackSecondaryAction {
+  if (canExpand) {
+    return "expand";
+  }
+  if (canCompose) {
+    return "compose";
+  }
+  return null;
+}
+
+export function playbackCollapsedMeta(
+  item: Pick<SpeechicleItem, "voice" | "source"> | null,
+  formatVoice: (voice: string) => string,
+): string {
+  if (!item) {
+    return "";
+  }
+  const voice = formatVoice(item.voice);
+  return item.source ? `${voice} · ${item.source}` : voice;
+}
+
 export function replyTargets(items: SpeechicleItem[]): SpeechicleItem[] {
   const seen = new Set<string>();
   return items.filter((item) => {

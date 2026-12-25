@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ARCHIVED_VOICE_IDS,
   ENGINE_STATUS_VERSION,
+  PLAYBACK_COLLAPSED_STORAGE_KEY,
   VOICE_OPTIONS,
   adoptTimelineSnapshot,
   clearedTimeline,
@@ -16,7 +17,10 @@ import {
   moveSpeechicleItemBefore,
   mutationResultMatchesRequest,
   ownedEngineRestartReason,
+  parsePlaybackCollapsed,
+  playbackCollapsedMeta,
   playbackPresentation,
+  playbackSecondaryAction,
   playbackStateForBoundary,
   parseEngineStatus,
   parseEngineProcessStatus,
@@ -961,4 +965,28 @@ test("mutation snapshots cannot regress the live process timeline", () => {
     engine_running: true,
     installed: true,
   });
+});
+
+test("playback collapse preference defaults to unfolded and reads only saved true", () => {
+  assert.equal(PLAYBACK_COLLAPSED_STORAGE_KEY, "super-speech-playback-collapsed");
+  assert.equal(parsePlaybackCollapsed(null), false);
+  assert.equal(parsePlaybackCollapsed(""), false);
+  assert.equal(parsePlaybackCollapsed("false"), false);
+  assert.equal(parsePlaybackCollapsed("invalid"), false);
+  assert.equal(parsePlaybackCollapsed("true"), true);
+});
+
+test("collapsed playback row chooses the matching secondary action and metadata", () => {
+  assert.equal(playbackSecondaryAction(true, false), "expand");
+  assert.equal(playbackSecondaryAction(true, true), "expand");
+  assert.equal(playbackSecondaryAction(false, true), "compose");
+  assert.equal(playbackSecondaryAction(false, false), null);
+
+  const format = (voice: string) => voice === "af_heart" ? "Heart" : voice;
+  assert.equal(playbackCollapsedMeta(null, format), "");
+  assert.equal(playbackCollapsedMeta({ voice: "af_heart" }, format), "Heart");
+  assert.equal(
+    playbackCollapsedMeta({ voice: "af_heart", source: "Codex" }, format),
+    "Heart · Codex",
+  );
 });
