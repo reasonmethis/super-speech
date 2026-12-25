@@ -2694,7 +2694,8 @@ def _hold_for_quiet(
     st: State, held_chunk_name: str | None, waited: dict[str, float]
 ) -> str | None:
     """Return what the next Speechicle should keep waiting for, the user to
-    finish dictating or other apps to go quiet, or None to speak.
+    finish dictating, other apps to go quiet, or, while paused, Resume. Return
+    None to speak.
 
     `waited` holds the unpaused seconds spent on each reason. Only one unbroken
     dictation has a limit. A Speechicle started with Play waits for dictation only."""
@@ -2710,6 +2711,9 @@ def _hold_for_quiet(
         and other_audio_monitor.should_wait()
     ):
         reason = "other apps to be quiet"
+    elif st.waiting_for_quiet and playback_control.pause_requested():
+        # Sound may return before Resume, so only a check made after it ends the wait
+        reason = "Resume"
     else:
         reason = None
     if reason is not None:

@@ -178,7 +178,8 @@ sampling began, so the first reply after idle time waits at least that second
 from when it was queued, usually while its first piece is still being prepared.
 Current shows "Waiting for quiet" in the window meanwhile. The wait has no time
 limit: speech never starts over another app's sound by itself. Pause, Skip,
-Play, and other commands work during the wait. A row started with Play never
+Play, and other commands work during the wait. Quiet while speech is paused does
+not end it: Resume checks again whether other apps are quiet. A row started with Play never
 waits for other apps, in any of its pieces; the rows after it do.
 
 Each later piece of any other Speechicle waits the same way before it starts.

@@ -378,6 +378,31 @@ def test_paused_speech_chimes_only_once_resumed(desk: Desk) -> None:
     assert 10.0 <= chime <= 10.2
 
 
+@pytest.mark.parametrize("later_piece", [False, True])
+def test_quiet_while_paused_does_not_end_the_wait(
+    desk: Desk, later_piece: bool
+) -> None:
+    # The film falls silent for a while during the pause, then plays on past Resume
+    desk.film = lambda now: 2 < now < 10 or 13 < now < 30
+    desk.paused = lambda now: 8 < now < 20
+    path = desk.queue(1)
+    if not later_piece:
+        desk.now = 3.0
+
+    desk.say(path, pieces=2 if later_piece else 1)
+
+    assert desk.spoken[-1][1] > 30
+
+
+def test_resume_in_a_quiet_room_speaks_at_once(desk: Desk) -> None:
+    desk.film = lambda now: now < 5
+    desk.paused = lambda now: 3 < now < 20
+
+    desk.say(desk.queue(1))
+
+    assert 20 <= desk.spoken[0][1] <= 20.2
+
+
 def test_the_setting_turns_the_chime_off(desk: Desk) -> None:
     desk.engine.WAITING_CHIME_OFF.touch()
     desk.film = lambda now: now < 10
