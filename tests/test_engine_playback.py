@@ -330,10 +330,13 @@ def test_selecting_waiting_chunk_without_playback_archives_older_waiting_items(
     assert not older.exists()
     assert (engine.SPOKEN / older.name).exists()
     assert engine.queue_files_in_order() == [selected, newer]
-    assert state.current_projection is not None and state.current_projection.skip_initial_gap
-    assert engine.consume_initial_gap_skip(state, selected.name)
-    assert not engine.consume_initial_gap_skip(state, selected.name)
-    assert state.current_projection is not None and not state.current_projection.skip_initial_gap
+    assert engine.was_started_by_hand(state, selected.name)
+    # Starting its first piece keeps the fact, so later pieces know it too
+    assert engine.start_current_playback(state, selected.name, "Selected")
+    assert engine.update_current_piece(state, selected.name, 1, 0, 8)
+    assert engine.was_started_by_hand(state, selected.name)
+    engine.clear_current_playback(state, selected.name)
+    assert not engine.was_started_by_hand(state, selected.name)
 
 
 def test_selecting_waiting_chunk_rejects_an_archive_failure(
@@ -1423,6 +1426,31 @@ def test_stale_buffered_completion_cannot_clear_replacement_current(
     assert state.current_projection is replacement_projection
 
 
+def test_restarting_current_keeps_the_new_start_after_the_old_piece_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("super_speech_engine_restart_current_settles")
+    configure_runtime(engine, tmp_path)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
+    current = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    current.write_text("Current", encoding="utf-8")
+    state = engine.State()
+    set_current(engine, state, current)
+    _, old_generation = engine._record_claim(state, current)
+
+    request_mutation(
+        engine, "play", id=speechicle_id(engine, current), voice=None, restart=True
+    )
+    assert engine.process_mutation_requests(queue.Queue(), state) == "select"
+    _, new_generation = engine._record_claim(state, current)
+    assert engine.finish_chunk_playback(current, "select", False, state)
+
+    assert engine.buffered_piece_is_stale(state, current.name, old_generation)
+    assert state.claims == {current.name: new_generation}
+    # The restarted text starts at once, although another app may be playing
+    assert engine.was_started_by_hand(state, current.name)
+
+
 def test_queue_mutation_keeps_an_active_playback_claim_without_buffered_audio(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2392,26 +2420,7 @@ def test_next_speechicle_waits_while_another_app_plays_then_speaks(
     assert not state.waiting_for_quiet
     log = engine.LOG.read_text(encoding="utf-8")
     assert "waiting for other apps to be quiet" in log
-    assert "quiet; speaking after" in log
-
-
-def test_endless_sound_from_another_app_holds_speech_only_up_to_a_limit(
-    tmp_path: Path,
-) -> None:
-    engine = load_engine("super_speech_engine_wait_for_quiet_limit")
-    configure_runtime(engine, tmp_path)
-    engine.SIGNAL_TICK = 0.001
-    engine.QUIET_WAIT_MAX_S = 0.05
-    held = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
-    held.write_text("Held", encoding="utf-8")
-    state = engine.State()
-    engine._record_claim(state, held)
-    engine.other_audio_monitor = ScriptedOtherAudio(10**9)
-
-    assert engine.gap_wait(0.0, queue.Queue(), state) is None
-
-    assert not state.waiting_for_quiet
-    assert "speaking anyway" in engine.LOG.read_text(encoding="utf-8")
+    assert ": speaking" in log
 
 
 def test_skip_releases_a_speechicle_waiting_for_quiet(tmp_path: Path) -> None:
@@ -2486,7 +2495,7 @@ def test_next_speechicle_speaks_as_soon_as_the_dictation_mark_is_removed(
     assert not state.waiting_for_quiet
     log = engine.LOG.read_text(encoding="utf-8")
     assert "waiting for the user to finish dictating" in log
-    assert "quiet; speaking after" in log
+    assert ": speaking" in log
 
 
 def test_a_mark_that_stops_being_refreshed_releases_speech_once_stale(
@@ -2503,7 +2512,7 @@ def test_a_mark_that_stops_being_refreshed_releases_speech_once_stale(
 
     assert engine.DICTATING.exists()
     assert time.time() - last_refresh >= engine.DICTATION_STALE_S
-    assert "quiet; speaking after" in engine.LOG.read_text(encoding="utf-8")
+    assert ": speaking" in engine.LOG.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("signal", ["stale", "missing"])
@@ -2535,9 +2544,8 @@ def test_a_dictation_signal_that_never_lapses_holds_speech_only_up_to_a_limit(
     assert engine.gap_wait(0.0, queue.Queue(), state) is None
 
     assert not state.waiting_for_quiet
-    assert (
-        "still waiting for the user to finish dictating after 0s; speaking anyway"
-        in engine.LOG.read_text(encoding="utf-8")
+    assert "waiting for the user to finish dictating" in engine.LOG.read_text(
+        encoding="utf-8"
     )
 
 
@@ -2561,42 +2569,6 @@ class FinishingStream:
 
     def close(self) -> None:
         pass
-
-
-def test_a_long_dictation_does_not_use_up_the_wait_for_other_apps(
-    tmp_path: Path,
-) -> None:
-    engine = load_engine("super_speech_engine_dictating_separate_clocks")
-    state = _held_speechicle(engine, tmp_path)
-    engine.QUIET_WAIT_MAX_S = 0.5
-    engine.DICTATING.touch()
-    loud_until: list[float] = []
-
-    class LoudAfterTheTake:
-        def should_wait(self) -> bool:
-            return bool(loud_until) and time.monotonic() < loud_until[0]
-
-    engine.other_audio_monitor = LoudAfterTheTake()
-
-    def dictation_app() -> None:
-        # Dictates for longer than the other-apps limit, then another app talks
-        deadline = time.monotonic() + 0.7
-        while time.monotonic() < deadline:
-            engine.DICTATING.touch()
-            time.sleep(0.02)
-        loud_until.append(time.monotonic() + 0.2)
-        engine.DICTATING.unlink()
-
-    app = threading.Thread(target=dictation_app)
-    app.start()
-    assert engine.gap_wait(0.0, queue.Queue(), state) is None
-    released = time.monotonic()
-    app.join()
-
-    assert released >= loud_until[0]
-    log = engine.LOG.read_text(encoding="utf-8")
-    assert "waiting for other apps to be quiet" in log
-    assert "speaking anyway" not in log
 
 
 def test_a_later_piece_held_for_dictation_is_not_shown_waiting_once_it_plays(
@@ -2682,6 +2654,57 @@ def test_a_later_piece_waits_for_other_apps_only_when_asked(
     else:
         assert started_while_loud == []
         assert "WAIT_FOR_QUIET" not in log
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_interrupt_keeps_a_speechicle_queued_only_while_a_piece_waits_for_quiet(
+    tmp_path: Path, held: bool
+) -> None:
+    engine = load_engine(f"super_speech_engine_piece_interrupt_{held}")
+    configure_runtime(engine, tmp_path)
+    engine.SIGNAL_TICK = 0.001
+    path = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    path.write_text("Two pieces", encoding="utf-8")
+    state = engine.State()
+    engine._record_claim(state, path)
+    set_current(engine, state, path)
+    engine.other_audio_monitor = ScriptedOtherAudio(10**9, lambda: None)
+    started: list[bool] = []
+
+    class PlayingStream:
+        """Start, but never reach the end of the piece."""
+
+        def __init__(self, **_settings) -> None:
+            self.active = True
+
+        def start(self) -> None:
+            started.append(True)
+
+        def abort(self) -> None:
+            self.active = False
+
+        def close(self) -> None:
+            pass
+
+    engine.INTERRUPT.touch()
+    outcome = engine.play_one(
+        SimpleNamespace(CallbackStop=CallbackStop, OutputStream=PlayingStream),
+        path,
+        np.ones(4, dtype=np.float32),
+        1000,
+        "piece",
+        queue.Queue(),
+        state,
+        hold_for_quiet=held,
+    )
+
+    assert bool(started) is not held
+    assert engine.finish_chunk_playback(path, outcome, False, state)
+    assert path.exists() is held
+    assert (engine.SPOKEN / path.name).exists() is not held
+    assert state.claims == {}
+    assert state.current_projection is None
+    assert not state.stop.is_set()
 
 
 def test_stop_while_a_later_piece_waits_for_quiet_lets_the_speechicle_finish(

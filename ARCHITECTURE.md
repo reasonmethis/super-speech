@@ -108,7 +108,9 @@ without changing the order of the cards around it.
 
 Selecting a row moves the playback boundary without reordering the list:
 
-- Selecting Current resumes it from the same sample when paused
+- Selecting Current resumes it from the same sample when paused; a
+  double-click in the window restarts it from its beginning (`restart` on
+  the play mutation)
 - Selecting a Waiting row moves Current and the older Waiting rows below it
   into History
 - Selecting a History row makes it Current and makes the rows above it Waiting
@@ -173,17 +175,52 @@ Before each Speechicle starts, after its usual short gap, the engine waits
 until it has seen one second with no sound from other apps, so pauses between
 another voice's words do not count as quiet. Quiet counts only from when
 sampling began, so the first reply after idle time waits at least that second
-from when it was queued, usually while its first piece is still being prepared. Current shows "Waiting for quiet" in the
-window meanwhile. The wait gives up after 60 seconds so endless sound, such as
-music, cannot hold speech forever. Pause, Skip, Play, and other commands work
-during the wait, and a row started with Play skips it.
+from when it was queued, usually while its first piece is still being prepared.
+Current shows "Waiting for quiet" in the window meanwhile. The wait has no time
+limit: speech never starts over another app's sound by itself. Pause, Skip,
+Play, and other commands work during the wait. Quiet while speech is paused does
+not end it: Resume checks again whether other apps are quiet. A row started with
+Play never waits for other apps, in any of its pieces; the rows after it do.
 
-Each later piece of a Speechicle waits the same way before it starts. The gap
-while the next piece is prepared can pass one second, and another app that
-waits for quiet may start speaking in it. Without this wait, both would speak
-at once. The engine's own speech never counts, so a short gap between its
+Each later piece of any other Speechicle waits the same way before it starts.
+The gap while the next piece is prepared can pass one second, and another app
+that waits for quiet may start speaking in it. Without this wait, both would
+speak at once. The engine's own speech never counts, so a short gap between its
 pieces does not make it wait. Stop during this wait still lets the Speechicle
-finish, as it does during playback.
+finish, as it does during playback, so the engine stops only after the other app
+has gone quiet. A later Play or newly queued speech cancels the Stop. Skip and
+Interrupt end the wait at once. After Interrupt the Speechicle stays queued, so
+the next engine reads it from its beginning.
+
+### The waiting chime
+
+Someone watching a film cannot see that speech waits for it, so a soft chime of
+two notes says so once. It sounds when another app has been playing for a full
+second. The second of quiet that every reply waits for, even in a silent room,
+and a short notification sound therefore stay without a chime.
+
+A wait lasts until speech starts or the queue empties, and it chimes at most
+once. Speech that joins the queue meanwhile, or takes over from a skipped row,
+does not chime. Another app that pauses for under a second is still the same
+wait. If it pauses for longer and nothing else holds speech, speech starts,
+which ends the wait, so the next Speechicle may chime again. So may a later
+piece of the same one, when the other app has started again.
+
+The chime never starts while the user dictates, as marked by `dictating.alive`
+(see below), or while speech is paused. If another app still plays once that
+ends, the chime sounds then. Dictation or Pause that begins during the chime
+cuts it off, and so does speech or a Queue that empties. An open microphone
+alone does not silence the chime, because apps that listen for a spoken name
+keep one open all day. In a call, the other person's voice holds speech back and
+chimes once, like a film.
+
+The engine makes the notes itself at a fixed level, separate from the voice's,
+and plays them from its own process, so the sound meters skip them as they skip
+speech. The chime is not a Speechicle and appears in neither the timeline nor
+status. It is no speech either, so other apps do not find it in
+`audible-spans.json`, and the microphone mute does not cover it. The chime is on
+unless the runtime folder holds `WAITING_CHIME_OFF`, which the
+Settings option "Play a soft chime when waiting" creates and removes.
 
 ### Waiting while the user dictates
 
@@ -197,10 +234,9 @@ crashes cannot remove the file, so a file left untouched for two seconds counts
 as removed. No setting turns this on; only a dictation app writes the file, on
 any platform. Current shows "Waiting for quiet" meanwhile. The wait gives up
 after 10 minutes, so a signal that never ends cannot hold speech forever.
-Each reason keeps its own clock, so a long dictation does not use up the
-60 seconds speech may wait for other apps afterwards. A row the user picks to
-play skips the wait before its first piece, as it does for other apps.
-WhisperPilot writes this file.
+Speech then still waits for other apps to go quiet, when that is turned on. A
+row the user picks to play skips the wait before its first piece, as it does for
+other apps. WhisperPilot writes this file.
 
 ## Voice models
 
@@ -375,6 +411,8 @@ checked status and sends commands through Electron main.
   requests and results
 - `skills/super-speech/engine/inbox_listener.py` follows complete agent inbox
   messages
+- `skills/super-speech/engine/waiting_chime.py` decides when the chime for
+  waiting speech sounds, and makes and plays it
 - `skills/super-speech/engine/audibility.py` tracks when speech is audible and
   publishes those stretches for local apps that must ignore Super Speech
 - `skills/super-speech/engine/microphone_mute.py` mutes Windows microphones
@@ -389,6 +427,8 @@ checked status and sends commands through Electron main.
   accepting a path from the renderer
 - `app/electron/engine-control.ts` validates the endpoint and sends desktop
   commands to the running engine
+- `app/electron/engine-settings.ts` reads and writes the settings that reach the
+  engine as files
 - `app/electron/atomic-file.ts` safely replaces the desktop install manifest
 - `app/electron/managed-skill.ts` preserves or updates app-managed agent skills
 - `app/electron/tray-menu.ts` maps engine state to the tray playback action
@@ -401,6 +441,7 @@ checked status and sends commands through Electron main.
 - `tests/test_engine_lifecycle.py` covers commands, status, startup, and controls
 - `tests/test_engine_playback.py` covers selection, synthesis, and playback
 - `tests/test_engine_timeline.py` covers engine-level mutations and recovery
+- `tests/test_waiting_chime.py` covers when the chime sounds, on a test clock
 - `app/src/*.test.ts` covers desktop status and drag logic without audio
 - `app/scripts/smoke_*.mjs` covers real Electron behavior with silent audio
 

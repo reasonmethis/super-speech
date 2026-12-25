@@ -19,6 +19,8 @@ QUIET_S = 1.0
 # Sparse samples can miss the sound on both sides of a pause and mistake it for
 # quiet. One read costs about 2 ms of CPU, so sampling runs only while needed.
 POLL_INTERVAL_S = 0.05
+# Sound heard this recently is still playing, give or take a few samples
+STILL_PLAYING_S = 0.2
 # About -50 dBFS; a session below it counts as silent
 SILENCE_PEAK = 0.003
 
@@ -50,6 +52,8 @@ class OtherAudioMonitor:
         self._log = log
         self._poll_interval = poll_interval
         self._sampling_since: float | None = None
+        # When the sound last heard began; pauses shorter than QUIET_S do not end it
+        self._heard_since = -float("inf")
         self._last_heard = -float("inf")
         self._read_failed = False
         self._stopping = threading.Event()
@@ -79,24 +83,42 @@ class OtherAudioMonitor:
             return True
         return time.monotonic() - max(since, self._last_heard) < QUIET_S
 
+    def sound_is_lasting(self) -> bool:
+        """Whether another app is playing and has been for at least `QUIET_S`.
+
+        `should_wait` is also true before the first quiet period has been seen and
+        after sound has stopped, such as a short notification. This is false then.
+        """
+        return (
+            time.monotonic() - self._last_heard < STILL_PLAYING_S
+            and self._last_heard - self._heard_since >= QUIET_S
+        )
+
     def _run(self) -> None:
         while not self._stopping.wait(self._poll_interval):
-            if not self._active():
-                self._sampling_since = None
-                continue
-            if self._sampling_since is None:
-                self._sampling_since = time.monotonic()
-            try:
-                playing = self._other_audio.playing()
-            except OSError as error:
-                # A failed read counts as quiet, so a broken meter never blocks speech
-                if not self._read_failed:
-                    self._log(f"other audio check failed: {error}")
-                self._read_failed = True
-                continue
-            self._read_failed = False
-            if playing:
-                self._last_heard = time.monotonic()
+            self.sample()
+
+    def sample(self) -> None:
+        """Read the meters once, if anything needs to know."""
+        if not self._active():
+            self._sampling_since = None
+            return
+        if self._sampling_since is None:
+            self._sampling_since = time.monotonic()
+        try:
+            playing = self._other_audio.playing()
+        except OSError as error:
+            # A failed read counts as quiet, so a broken meter never blocks speech
+            if not self._read_failed:
+                self._log(f"other audio check failed: {error}")
+            self._read_failed = True
+            return
+        self._read_failed = False
+        if playing:
+            now = time.monotonic()
+            if now - self._last_heard >= QUIET_S:
+                self._heard_since = now
+            self._last_heard = now
 
 
 def system_other_audio(own_process_id: int) -> OtherAudio | None:

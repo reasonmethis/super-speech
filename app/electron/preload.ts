@@ -16,6 +16,9 @@ const api: DesktopApi = {
   getWaitForQuiet: () => ipcRenderer.invoke(IPC_CHANNELS.getWaitForQuiet),
   setWaitForQuiet: (enabled) =>
     ipcRenderer.invoke(IPC_CHANNELS.setWaitForQuiet, enabled),
+  getWaitingChime: () => ipcRenderer.invoke(IPC_CHANNELS.getWaitingChime),
+  setWaitingChime: (enabled) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setWaitingChime, enabled),
   copyText: (text) => ipcRenderer.invoke(IPC_CHANNELS.copyText, text),
   openSetup: () => ipcRenderer.invoke(IPC_CHANNELS.openSetup),
   minimize: () => ipcRenderer.invoke(IPC_CHANNELS.minimize),

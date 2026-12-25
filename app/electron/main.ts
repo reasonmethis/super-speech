@@ -17,16 +17,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ENGINE_STATUS_VERSION,
   IPC_CHANNELS,
   compatibleEngineIsRunning,
   engineProcessIsLive,
@@ -40,6 +37,7 @@ import {
   playbackStateForBoundary,
   runtimeStateForSnapshot,
   runtimeStatusForMutationSnapshot,
+  runtimeStatusFromEngine,
   statusAfterTransientRead,
   statusForEngineProcess,
   type EngineStatus,
@@ -52,6 +50,14 @@ import {
 import { appendAgentInboxMessage } from "./agent-inbox";
 import { writeTextAtomically } from "./atomic-file";
 import { parsePlaybackControlAck, runEngineControl } from "./engine-control";
+import {
+  MUTE_MICROPHONE,
+  WAIT_FOR_QUIET,
+  WAITING_CHIME,
+  readEngineSetting,
+  writeEngineSetting,
+  type EngineSetting,
+} from "./engine-settings";
 import {
   MANAGED_SKILL_HASH_KIND,
   managedSkillHashForTarget,
@@ -125,31 +131,18 @@ function runtimeDir(): string {
   return process.env.SUPER_SPEECH_HOME ?? path.join(homedir(), ".super-speech");
 }
 
-// Windows-only settings are files the engine checks while it runs, so a
-// setting also reaches an engine that the app adopted instead of starting
-const MUTE_MICROPHONE_FILE = "MUTE_MICROPHONE";
-const WAIT_FOR_QUIET_FILE = "WAIT_FOR_QUIET";
-
-function getWindowsSetting(file: string): boolean | null {
+function getWindowsSetting(setting: EngineSetting): boolean | null {
   if (process.platform !== "win32") {
     return null;
   }
-  return existsSync(path.join(runtimeDir(), file));
+  return readEngineSetting(runtimeDir(), setting);
 }
 
-function setWindowsSetting(file: string, enabled: unknown): void {
+function setWindowsSetting(setting: EngineSetting, enabled: unknown): void {
   if (process.platform !== "win32") {
     throw new Error("This setting is only available on Windows");
   }
-  if (typeof enabled !== "boolean") {
-    throw new Error("Setting must be true or false");
-  }
-  if (enabled) {
-    mkdirSync(runtimeDir(), { recursive: true });
-    writeFileSync(path.join(runtimeDir(), file), "");
-  } else {
-    rmSync(path.join(runtimeDir(), file), { force: true });
-  }
+  writeEngineSetting(runtimeDir(), setting, enabled);
 }
 
 function fileExceeds(filePath: string, minimumBytes: number): boolean {
@@ -313,9 +306,7 @@ function getStatus(): RuntimeStatus {
   );
   const timeline = statusUnavailable ? null : engine;
 
-  const status: RuntimeStatus = {
-    version: ENGINE_STATUS_VERSION,
-    timeline_revision: timeline?.timeline_revision ?? 0,
+  return runtimeStatusFromEngine(timeline, {
     state,
     updated_at: engine?.updated_at ?? 0,
     engine_pid: engineRunning
@@ -323,13 +314,7 @@ function getStatus(): RuntimeStatus {
       : null,
     engine_running: engineRunning,
     installed,
-    current: timeline?.current ?? null,
-    queue_count: timeline?.queue_count ?? 0,
-    queue: timeline?.queue ?? [],
-    history_count: timeline?.history_count ?? 0,
-    history: timeline?.history ?? [],
-  };
-  return status;
+  });
 }
 
 function runEngineCommand(...arguments_: string[]): Promise<string> {
@@ -1070,16 +1055,22 @@ function registerIpc(): void {
     sendInboxMessage(speechicleId, text)
   );
   ipcMain.handle(IPC_CHANNELS.getMuteMicrophone, () =>
-    getWindowsSetting(MUTE_MICROPHONE_FILE)
+    getWindowsSetting(MUTE_MICROPHONE)
   );
   ipcMain.handle(IPC_CHANNELS.setMuteMicrophone, (_event, enabled: unknown) =>
-    setWindowsSetting(MUTE_MICROPHONE_FILE, enabled)
+    setWindowsSetting(MUTE_MICROPHONE, enabled)
   );
   ipcMain.handle(IPC_CHANNELS.getWaitForQuiet, () =>
-    getWindowsSetting(WAIT_FOR_QUIET_FILE)
+    getWindowsSetting(WAIT_FOR_QUIET)
   );
   ipcMain.handle(IPC_CHANNELS.setWaitForQuiet, (_event, enabled: unknown) =>
-    setWindowsSetting(WAIT_FOR_QUIET_FILE, enabled)
+    setWindowsSetting(WAIT_FOR_QUIET, enabled)
+  );
+  ipcMain.handle(IPC_CHANNELS.getWaitingChime, () =>
+    getWindowsSetting(WAITING_CHIME)
+  );
+  ipcMain.handle(IPC_CHANNELS.setWaitingChime, (_event, enabled: unknown) =>
+    setWindowsSetting(WAITING_CHIME, enabled)
   );
   ipcMain.handle(IPC_CHANNELS.copyText, (_event, text: string) => clipboard.writeText(text));
   ipcMain.handle(IPC_CHANNELS.openSetup, () => shell.openExternal(SETUP_URL));

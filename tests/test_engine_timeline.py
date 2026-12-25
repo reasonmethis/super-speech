@@ -98,12 +98,19 @@ def test_selection_preserves_one_visible_timeline_order(tmp_path: Path) -> None:
     original_order = visible_ids()
     waiting = engine.timeline.select(speechicle_id(engine, queue_paths[1]))
     current = engine.timeline.select(speechicle_id(engine, waiting.target))
+    restarted = engine.timeline.select(
+        speechicle_id(engine, waiting.target), restart=True
+    )
     history = engine.timeline.select(speechicle_id(engine, history_paths[1]))
 
     assert waiting.origin == "waiting"
     assert waiting.moved_count == 1
     assert current.origin == "current"
     assert not current.restart_playback
+    # Restarting Current plays it again from its beginning and moves no row
+    assert restarted.origin == "current"
+    assert restarted.restart_playback
+    assert restarted.moved_count == 0
     assert history.origin == "history"
     assert history.moved_count == 3
     assert visible_ids() == original_order

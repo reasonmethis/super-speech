@@ -295,6 +295,27 @@ button {
   cursor: pointer;
 }
 
+.settings-checkbox:has(input:disabled),
+.settings-checkbox:has(input:disabled) + .settings-note {
+  opacity: 0.45;
+}
+
+.settings-checkbox:has(input:disabled),
+.settings-checkbox input:disabled {
+  cursor: default;
+}
+
+.settings-checkbox:has(input:disabled):hover {
+  background: none;
+}
+
+.settings-note {
+  margin: 0 7px 2px 28px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
 .theme-options {
   display: grid;
   grid-template-columns: 1fr 1fr;

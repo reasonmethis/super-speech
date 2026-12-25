@@ -11,7 +11,7 @@ const RUNTIME_STATES = [
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 export type PlaybackRuntimeState = "holding" | "idle" | "paused" | "playing";
 
-export const ENGINE_STATUS_VERSION = 21 as const;
+export const ENGINE_STATUS_VERSION = 22 as const;
 export const AGENT_MESSAGE_TEXT_MAX = 4_000;
 
 const SPEECHICLE_ID = /^sp_[0-9a-f]{32}$/;
@@ -195,6 +195,32 @@ export function engineProcessIsLive(
 export interface RuntimeStatus extends EngineStatus {
   engine_running: boolean;
   installed: boolean;
+}
+
+/**
+ * Combine the engine's own status with what the app knows about its process.
+ *
+ * Every engine field passes through, so a field added to the engine status
+ * reaches the window without being listed here.
+ */
+export function runtimeStatusFromEngine(
+  engine: EngineStatus | null,
+  process: Pick<
+    RuntimeStatus,
+    "state" | "updated_at" | "engine_pid" | "engine_running" | "installed"
+  >,
+): RuntimeStatus {
+  return {
+    version: ENGINE_STATUS_VERSION,
+    timeline_revision: 0,
+    current: null,
+    queue_count: 0,
+    queue: [],
+    history_count: 0,
+    history: [],
+    ...engine,
+    ...process,
+  };
 }
 
 export function compatibleEngineIsRunning(
@@ -491,7 +517,8 @@ export interface VersionInfo {
 
 export type TimelineMutation =
   | { type: "enqueue"; text: string; voice: string; source?: string }
-  | { type: "play"; id: string; voice?: string }
+  // `restart` plays Current again from its beginning; without it, selecting Current keeps its place
+  | { type: "play"; id: string; voice?: string; restart?: true }
   | {
     type: "move";
     section: "waiting" | "history";
@@ -594,14 +621,18 @@ export function parseTimelineMutation(value: unknown): TimelineMutation | null {
   }
   if (mutation.type === "play") {
     if (
-      !hasOnlyFields(mutation, ["type", "id", "voice"]) ||
-      (mutation.voice !== undefined && !isVoiceId(mutation.voice))
+      !hasOnlyFields(mutation, ["type", "id", "voice", "restart"]) ||
+      (mutation.voice !== undefined && !isVoiceId(mutation.voice)) ||
+      (mutation.restart !== undefined && mutation.restart !== true)
     ) {
       return null;
     }
-    return mutation.voice === undefined
-      ? { type: "play", id: mutation.id }
-      : { type: "play", id: mutation.id, voice: mutation.voice };
+    return {
+      type: "play",
+      id: mutation.id,
+      ...(mutation.voice === undefined ? {} : { voice: mutation.voice }),
+      ...(mutation.restart === undefined ? {} : { restart: true }),
+    };
   }
   if (mutation.type === "move") {
     if (
@@ -780,6 +811,9 @@ export interface DesktopApi {
   /** Null when this platform cannot tell when other apps make sound */
   getWaitForQuiet(): Promise<boolean | null>;
   setWaitForQuiet(enabled: boolean): Promise<void>;
+  /** Null when this platform cannot tell when other apps make sound */
+  getWaitingChime(): Promise<boolean | null>;
+  setWaitingChime(enabled: boolean): Promise<void>;
   copyText(text: string): Promise<void>;
   openSetup(): Promise<void>;
   minimize(): Promise<void>;
@@ -806,6 +840,8 @@ export const IPC_CHANNELS = {
   setMuteMicrophone: "settings:set-mute-microphone",
   getWaitForQuiet: "settings:get-wait-for-quiet",
   setWaitForQuiet: "settings:set-wait-for-quiet",
+  getWaitingChime: "settings:get-waiting-chime",
+  setWaitingChime: "settings:set-waiting-chime",
   copyText: "runtime:copy-text",
   openSetup: "app:open-setup",
   minimize: "window:minimize",

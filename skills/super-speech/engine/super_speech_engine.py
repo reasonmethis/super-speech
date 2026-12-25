@@ -75,6 +75,7 @@ from mutation_protocol import (
     validate_request_id,
 )
 from pauseable_audio import PauseableAudio
+from waiting_chime import ChimePlayer, WaitingChime
 from speechicle_identity import (
     VOICE_PATTERN,
     SpeechicleFilename,
@@ -130,6 +131,9 @@ MICROPHONE_MUTE_RECORD = BASE / "microphone-mute.json"
 # The desktop app creates this file when the user wants speech to wait for
 # other apps to go quiet (see other_audio.py)
 WAIT_FOR_QUIET = BASE / "WAIT_FOR_QUIET"
+# The desktop app creates this file when the user turns off the chime that says
+# speech is waiting (see waiting_chime.py); the chime is on without it
+WAITING_CHIME_OFF = BASE / "WAITING_CHIME_OFF"
 # A local dictation app keeps this touched while the user dictates and removes it
 # when the take ends (see `user_is_dictating`)
 DICTATING = BASE / "dictating.alive"
@@ -198,8 +202,6 @@ AVAILABLE_VOICES: set[str] = set()  # populated in main() once kokoro loads
 POLL_INTERVAL = 0.2   # idle poll cadence
 SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
-# Endless sound, such as music, must not hold speech forever
-QUIET_WAIT_MAX_S = 60.0
 # A dictation app that dies cannot remove its file, so a file left untouched
 # this long counts as removed
 DICTATION_STALE_S = 2.0
@@ -212,13 +214,14 @@ SPLIT_CHARS = int(os.environ.get("SUPER_SPEECH_SPLIT_CHARS", "250"))
 
 SILENT = bool(os.environ.get("SUPER_SPEECH_SILENT"))
 
-STATUS_VERSION = 21
+STATUS_VERSION = 22
 STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
 playback_control = LivePlaybackControl(lambda: PAUSE.exists())
 # Set while serving on a platform that can tell when other apps make sound
 other_audio_monitor: OtherAudioMonitor | None = None
+waiting_chime: WaitingChime | None = None
 _playback_marker_executor: ThreadPoolExecutor | None = None
 
 
@@ -1555,16 +1558,17 @@ class CurrentProjection:
     """Cached playback details for the Speechicle at the playback boundary.
 
     `active_piece` is empty until the first piece starts. It then keeps the most
-    recent piece while the engine waits for the next one. `skip_initial_gap`
-    remembers that an explicit Play command should bypass the gap before a
-    Speechicle begins.
+    recent piece while the engine waits for the next one. `started_by_hand`
+    remembers, for as long as this Speechicle is Current, that an explicit Play
+    command started it. It then begins without a gap, and no piece of it waits
+    for other apps to go quiet.
     """
 
     filename: str
     text: str
     piece_count: int = field(init=False)
     active_piece: ActivePiece | None = None
-    skip_initial_gap: bool = False
+    started_by_hand: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "piece_count", _piece_count(self.text))
@@ -1646,14 +1650,14 @@ def replace_current_projection(
     filename: str,
     text: str,
     *,
-    skip_initial_gap: bool = False,
+    started_by_hand: bool = False,
 ) -> None:
     """Replace Current after an authoritative timeline transition."""
     with st.lock:
         st.current_projection = CurrentProjection(
             filename,
             text,
-            skip_initial_gap=skip_initial_gap,
+            started_by_hand=started_by_hand,
         )
 
 
@@ -1669,8 +1673,8 @@ def start_current_playback(
         st.current_projection = CurrentProjection(
             filename,
             text,
-            skip_initial_gap=(
-                st.current_projection.skip_initial_gap if st.current_projection is not None else False
+            started_by_hand=(
+                st.current_projection.started_by_hand if st.current_projection is not None else False
             ),
         )
         return True
@@ -1695,18 +1699,15 @@ def update_current_piece(
         return True
 
 
-def consume_initial_gap_skip(st: State, expected_filename: str) -> bool:
-    """Consume the one-shot gap skip attached to a selected Current row."""
+def was_started_by_hand(st: State, filename: str | None) -> bool:
+    """Whether this Speechicle is Current because of an explicit Play command."""
     with st.lock:
         current = st.current_projection
-        if (
-            current is None
-            or current.filename != expected_filename
-            or not current.skip_initial_gap
-        ):
-            return False
-        st.current_projection = replace(current, skip_initial_gap=False)
-        return True
+        return (
+            current is not None
+            and current.filename == filename
+            and current.started_by_hand
+        )
 
 
 def clear_current_playback(st: State, expected_filename: str | None) -> bool:
@@ -2091,7 +2092,7 @@ def apply_play_mutation(
         if requested_voice is not None:
             require_available_voice(requested_voice)
         try:
-            selection = timeline.select(chunk_id, requested_voice)
+            selection = timeline.select(chunk_id, requested_voice, request.restart)
         except MutationOutcomeUnconfirmed:
             raise
         except (OSError, RuntimeError) as error:
@@ -2113,7 +2114,7 @@ def apply_play_mutation(
             st,
             target.name,
             selected_text,
-            skip_initial_gap=True,
+            started_by_hand=True,
         )
         st.saw_stop = False
         if public_id_for_path(target) != chunk_id:
@@ -2693,17 +2694,30 @@ def _hold_for_quiet(
     st: State, held_chunk_name: str | None, waited: dict[str, float]
 ) -> str | None:
     """Return what the next Speechicle should keep waiting for, the user to
-    finish dictating or other apps to go quiet, or None to speak.
+    finish dictating, other apps to go quiet, or, while paused, Resume. Return
+    None to speak.
 
-    `waited` holds the unpaused seconds spent on each reason, so time spent on
-    one never uses up the other's limit."""
-    if user_is_dictating():
-        reason, limit = "the user to finish dictating", DICTATION_WAIT_MAX_S
-    elif other_audio_monitor is not None and other_audio_monitor.should_wait():
-        reason, limit = "other apps to be quiet", QUIET_WAIT_MAX_S
+    `waited` holds the unpaused seconds spent on each reason. Only one unbroken
+    dictation has a limit. A Speechicle started with Play waits for dictation only."""
+    dictation = "the user to finish dictating"
+    dictating = user_is_dictating()
+    if not dictating:
+        waited.pop(dictation, None)
+    if dictating and waited.get(dictation, 0.0) < DICTATION_WAIT_MAX_S:
+        reason = dictation
+    elif (
+        other_audio_monitor is not None
+        and not was_started_by_hand(st, held_chunk_name)
+        and other_audio_monitor.should_wait()
+    ):
+        reason = "other apps to be quiet"
+    elif st.waiting_for_quiet and playback_control.pause_requested():
+        # Sound may return before Resume, so only a check made after it ends the wait
+        reason = "Resume"
     else:
-        reason, limit = None, 0.0
-    if reason is not None and waited.get(reason, 0.0) < limit:
+        reason = None
+    if reason is not None:
+        _sound_waiting_chime(held_chunk_name)
         if reason not in waited:
             waited[reason] = 0.0
             log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
@@ -2712,15 +2726,18 @@ def _hold_for_quiet(
             publish_status(st, force=True)
         return reason
     if st.waiting_for_quiet:
-        log(
-            f"WAIT_FOR_QUIET {held_chunk_name}: "
-            + (
-                f"still waiting for {reason} after {waited[reason]:.0f}s; speaking anyway"
-                if reason is not None
-                else f"quiet; speaking after {sum(waited.values()):.1f}s"
-            )
-        )
+        log(f"WAIT_FOR_QUIET {held_chunk_name}: speaking")
     return None
+
+
+def _sound_waiting_chime(held_chunk_name: str | None) -> None:
+    """Let the chime sound if only another app's sound keeps speech waiting."""
+    if waiting_chime is None or other_audio_monitor is None:
+        return
+    if user_is_dictating() or playback_control.pause_requested():
+        waiting_chime.hush()
+    elif other_audio_monitor.sound_is_lasting():
+        waiting_chime.held(held_chunk_name)
 
 
 _prev_audio_end: float | None = None
@@ -2774,6 +2791,8 @@ def play_one(
             if stream is None and holding is None:
                 # The status published below must not still say the piece waits
                 st.waiting_for_quiet = False
+                if waiting_chime is not None:
+                    waiting_chime.speech_starting()
                 playback_control.attach(playback)
                 t0 = time.time()
                 stream = sd.OutputStream(
@@ -2806,7 +2825,7 @@ def play_one(
                 reject_pending_requests(
                     "engine interrupted before command was applied", st
                 )
-                return "interrupt"
+                return "interrupt" if stream is not None else "interrupt_while_held"
             consume_continue(st)
             mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
@@ -2880,7 +2899,13 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
     """
     if outcome == "done" and not last:
         return False
-    released = outcome in {"select", "clear", "fatal"} or archive(path)
+    if outcome == "select":
+        # Play has already replaced the claims and Current. Restarting this very
+        # Speechicle keeps its filename, so clearing by filename would undo that
+        return True
+    # A Speechicle still waiting for quiet stays queued, so the next engine reads it
+    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held"}
+    released = keeps_file or archive(path)
     with st.lock:
         if released:
             st.claims.pop(path.name, None)
@@ -3014,6 +3039,8 @@ def run_engine_loop(
             try:
                 buffered = buf.get(timeout=POLL_INTERVAL)
             except queue.Empty:
+                if waiting_chime is not None and not _speech_is_queued():
+                    waiting_chime.queue_emptied()
                 heartbeat()
                 publish_status(st)
                 continue
@@ -3041,11 +3068,9 @@ def run_engine_loop(
             ):
                 continue
 
-            skip_initial_gap = buffered.is_first_piece and consume_initial_gap_skip(
-                st,
-                buffered.path.name,
-            )
-            if buffered.is_first_piece and not skip_initial_gap:
+            if buffered.is_first_piece and not was_started_by_hand(
+                st, buffered.path.name
+            ):
                 # The first Speechicle has no gap but may still wait for quiet
                 g = 0.0 if session_first else gap_from_name(buffered.path.name)
                 outcome = gap_wait(g if g is not None else CHUNK_GAP_S, buf, st)
@@ -3116,7 +3141,7 @@ def run_engine_loop(
             if finished:
                 publish_status(st, force=True)
 
-            if outcome == "interrupt":
+            if outcome in {"interrupt", "interrupt_while_held"}:
                 log("exiting on interrupt")
                 return
             if st.saw_stop and (buffered.is_last_piece or outcome == "skip"):
@@ -3171,8 +3196,10 @@ def clear_transient_signals() -> None:
 
 def _should_watch_other_audio() -> bool:
     """Whether the setting is on and speech is queued, checked many times a second."""
-    if not WAIT_FOR_QUIET.exists():
-        return False
+    return WAIT_FOR_QUIET.exists() and _speech_is_queued()
+
+
+def _speech_is_queued() -> bool:
     try:
         with os.scandir(QUEUE) as entries:
             return next(entries, None) is not None
@@ -3182,7 +3209,7 @@ def _should_watch_other_audio() -> bool:
 
 def serve() -> None:
     """Run the single engine process until a stop command or interruption."""
-    global _playback_marker_executor, other_audio_monitor
+    global _playback_marker_executor, other_audio_monitor, waiting_chime
     instance_lock = EngineInstanceLock()
     if not instance_lock.acquire():
         return
@@ -3217,6 +3244,11 @@ def serve() -> None:
                 other_audio, active=_should_watch_other_audio, log=log
             )
             other_audio_monitor.start()
+            waiting_chime = WaitingChime(
+                ChimePlayer(silent=SILENT, log=log),
+                enabled=lambda: not WAITING_CHIME_OFF.exists(),
+                log=log,
+            )
         STORAGE_READY.unlink(missing_ok=True)
         clear_transient_signals()
         timeline_revision, timeline_fingerprint_seed = load_timeline_revision_seed()
@@ -3233,6 +3265,9 @@ def serve() -> None:
     finally:
         if control_server is not None:
             control_server.stop()
+        if waiting_chime is not None:
+            waiting_chime.stop()
+            waiting_chime = None
         if audibility_watcher is not None:
             audibility_watcher.stop()
         if other_audio_monitor is not None:

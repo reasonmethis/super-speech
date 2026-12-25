@@ -12,6 +12,7 @@ import {
   defaultComposerVoice,
   engineProcessIsLive,
   isSpeechicleId,
+  isWaitingForQuiet,
   moveSpeechicleItemBefore,
   mutationResultMatchesRequest,
   ownedEngineRestartReason,
@@ -22,6 +23,7 @@ import {
   parseTimelineMutation,
   parseTimelineMutationResult,
   runtimeStatusForMutationSnapshot,
+  runtimeStatusFromEngine,
   runtimeStateForSnapshot,
   selectableVoiceOptions,
   replyTargets,
@@ -108,6 +110,48 @@ function currentItem(
     ...overrides,
   };
 }
+
+test("the window learns from the engine status that Current waits for quiet", () => {
+  const written = {
+    ...status,
+    state: "playing",
+    current: currentItem(1),
+    waiting_for_quiet: true,
+  };
+  const process = {
+    state: "playing" as const,
+    updated_at: 1,
+    engine_pid: 41,
+    engine_running: true,
+    installed: true,
+  };
+
+  const shown = runtimeStatusFromEngine(parseEngineStatus(written), process);
+
+  assert.deepEqual(shown, { ...written, ...process });
+  assert.equal(isWaitingForQuiet(shown), true);
+  const speaking = { ...written, waiting_for_quiet: undefined };
+  assert.equal(
+    isWaitingForQuiet(runtimeStatusFromEngine(parseEngineStatus(speaking), process)),
+    false,
+  );
+});
+
+test("without an engine status the window shows an empty timeline", () => {
+  const process = {
+    state: "stopped" as const,
+    updated_at: 0,
+    engine_pid: null,
+    engine_running: false,
+    installed: true,
+  };
+
+  assert.deepEqual(runtimeStatusFromEngine(null, process), {
+    ...status,
+    ...process,
+    timeline_revision: 0,
+  });
+});
 
 test("archives only registered voices", () => {
   assert.deepEqual(
@@ -210,7 +254,7 @@ test("an incompatible external engine cannot leave the app loading forever", () 
 });
 
 test("accepts a complete current-version status", () => {
-  assert.equal(ENGINE_STATUS_VERSION, 21);
+  assert.equal(ENGINE_STATUS_VERSION, 22);
   assert.equal(parseEngineStatus(status), status);
 });
 
@@ -579,6 +623,7 @@ test("validates every timeline mutation variant", () => {
     { type: "enqueue", text: "Pasted article", voice: "af_heart", source: "Manual" },
     { type: "play", id },
     { type: "play", id, voice: "bm_fable" },
+    { type: "play", id, restart: true },
     { type: "move", section: "waiting", id, beforeId },
     { type: "move", section: "history", id, beforeId: null },
     { type: "archive", id },
@@ -610,6 +655,7 @@ test("validates every timeline mutation variant", () => {
     { type: "enqueue", text: " ", voice: "af_heart" },
     { type: "play", id, voice: "" },
     { type: "play", id, voice: "Heart" },
+    { type: "play", id, restart: false },
     { type: "clear", id },
     { type: "archive", id, beforeId: null },
     { type: "move", section: "current", id, beforeId: null },
