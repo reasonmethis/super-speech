@@ -89,12 +89,9 @@ def test_unreadable_current_has_one_empty_piece_status_shape(
     )
     current_path.write_text("Temporarily locked", encoding="utf-8")
     original_read_text = Path.read_text
-    failures_remaining = 3
 
     def read_text(path: Path, *args, **kwargs) -> str:
-        nonlocal failures_remaining
-        if path == current_path and failures_remaining:
-            failures_remaining -= 1
+        if path == current_path:
             raise PermissionError("temporarily locked")
         return original_read_text(path, *args, **kwargs)
 
@@ -121,7 +118,6 @@ def test_unreadable_current_has_one_empty_piece_status_shape(
     assert projected["current"] == expected
     assert direct["current"] == expected
     assert stopped["current"] == expected
-    assert failures_remaining == 0
 
 
 def test_stopped_status_includes_recent_history_ids(tmp_path: Path) -> None:

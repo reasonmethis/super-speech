@@ -28,6 +28,7 @@ py-modules = [
     "waiting_chime",
     "audibility",
     "engine_control",
+    "control_http",
     "super_speech_version",
 ]
 

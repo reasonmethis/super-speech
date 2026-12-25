@@ -1178,6 +1178,9 @@ def test_engine_loop_replays_history_before_the_existing_queue(
     class FakeSessionOptions:
         intra_op_num_threads = 0
 
+        def add_session_config_entry(self, _key: str, _value: str) -> None:
+            pass
+
     fake_sounddevice = SimpleNamespace(
         CallbackStop=FakeCallbackStop,
         OutputStream=FakeOutputStream,
