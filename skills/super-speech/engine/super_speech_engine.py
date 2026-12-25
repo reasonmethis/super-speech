@@ -20,7 +20,7 @@ so it does not start a Python process for each click. Both paths call the same
 command functions. The first Speechicle in Queue is Current. Signal files in
 BASE are the engine's private process protocol:
   PAUSE      - pause immediately; keep the current sample position until removed
-  STOP       - finish Current if playback began, or exit before it starts
+  STOP       - finish Current, or exit immediately while waiting for quiet
   INTERRUPT  - stop playback immediately and exit
   SKIP       - stop Current and its remaining pieces, archive it,
                continue with next
@@ -2842,6 +2842,8 @@ def play_one(
                 st.saw_stop = True
             if st.saw_stop:
                 reject_pending_requests("engine is stopping", st)
+                if stream is None and consume_ordered_marker(STOP):
+                    return "stop"
             if st.stop.is_set():
                 return "fatal"
             if consume_control(SKIP):
@@ -2904,7 +2906,7 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
         # Speechicle keeps its filename, so clearing by filename would undo that
         return True
     # A Speechicle still waiting for quiet stays queued, so the next engine reads it
-    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held"}
+    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held", "stop"}
     released = keeps_file or archive(path)
     with st.lock:
         if released:
@@ -3143,6 +3145,9 @@ def run_engine_loop(
 
             if outcome in {"interrupt", "interrupt_while_held"}:
                 log("exiting on interrupt")
+                return
+            if outcome == "stop":
+                log("exiting on stop while waiting for quiet")
                 return
             if st.saw_stop and (buffered.is_last_piece or outcome == "skip"):
                 if consume_continue(st):
@@ -3468,7 +3473,7 @@ def cli(argv: list[str] | None = None) -> int:
     mutate.add_argument("mutation_json", help=argparse.SUPPRESS)
     commands.add_parser("skip", help="skip the current Speechicle")
     commands.add_parser("clear", help="move Current and Waiting speech to History")
-    commands.add_parser("stop", help="finish the current Speechicle and stop")
+    commands.add_parser("stop", help="finish Current and stop, or stop now if waiting for quiet")
     commands.add_parser("interrupt", help="stop playback and the engine immediately")
 
     args = parser.parse_args(argv)

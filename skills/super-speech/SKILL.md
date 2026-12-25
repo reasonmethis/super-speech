@@ -196,7 +196,7 @@ Run commands through the same platform launcher used for `speak`:
 | `delete <id>` | Permanently remove one History Speechicle |
 | `skip` | Archive Current and continue |
 | `clear` | Stop and archive Current plus Waiting |
-| `stop` | Finish Current and stop the engine |
+| `stop` | Finish Current and stop, or stop at once if waiting for quiet |
 | `interrupt` | Stop playback and the engine immediately |
 
 Treat IDs as random strings that must be copied exactly. Copy an ID from
