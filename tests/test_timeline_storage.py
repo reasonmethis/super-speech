@@ -61,14 +61,14 @@ def test_reserve_uses_only_the_counter_after_preparation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     storage = prepared_storage(tmp_path)
-    real_glob = Path.glob
+    list_speech_files = storage._speech_files
 
-    def reject_archive_scan(path: Path, pattern: str):
-        if path in {storage.paths.history, storage.paths.failed}:
+    def reject_archive_scan(directory: Path) -> list[Path]:
+        if directory in {storage.paths.history, storage.paths.failed}:
             raise AssertionError("steady-state reserve scanned archived storage")
-        return real_glob(path, pattern)
+        return list_speech_files(directory)
 
-    monkeypatch.setattr(Path, "glob", reject_archive_scan)
+    monkeypatch.setattr(storage, "_speech_files", reject_archive_scan)
     monkeypatch.setattr(
         storage,
         "canonical_inventory",
@@ -389,3 +389,31 @@ else:
     assert child.returncode == 0, child.stderr
     assert "timed out waiting for the speech timeline lock" in child.stdout
     assert not list(storage.paths.queue.glob("*.txt"))
+
+
+def test_a_row_is_read_once_and_only_a_complete_one_is_remembered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    storage = prepared_storage(tmp_path)
+    path = storage.reserve("af_heart", None, "Hello", "Codex")
+    read_text = Path.read_text
+    locked = True
+    reads: list[Path] = []
+
+    def count_reads(target: Path, *args, **kwargs) -> str:
+        reads.append(target)
+        if locked and target.parent == storage.paths.sources:
+            raise PermissionError("locked")
+        return read_text(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    expected = {"id": storage.public_id(path), "text": "Hello", "voice": "af_heart"}
+    assert storage.row(path) == (expected, False)
+
+    locked = False
+    row, complete = storage.row(path)
+    assert (row, complete) == ({**expected, "source": "Codex"}, True)
+    row["text"] = "A caller may change its copy"
+    reads.clear()
+    assert storage.row(path) == ({**expected, "source": "Codex"}, True)
+    assert not reads

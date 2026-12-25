@@ -14,6 +14,7 @@ import secrets
 import time
 from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
@@ -69,6 +70,8 @@ class SpeechicleFilename:
             raise ValueError("speech gap must be between 0 and 1500 milliseconds")
 
     @classmethod
+    # The engine asks for the same names on every status and command
+    @lru_cache(maxsize=65_536)
     def parse(cls, name: str) -> SpeechicleFilename:
         """Parse one exact canonical filename without accepting normalized variants."""
         if not isinstance(name, str):
