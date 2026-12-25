@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import queue
 import sys
 import threading
@@ -15,11 +16,9 @@ import other_audio
 import waiting_chime
 from engine_test_support import (
     CallbackStop,
-    build_mutation,
     configure_runtime,
     load_engine,
     set_current,
-    speechicle_id,
 )
 from other_audio import OtherAudioMonitor
 from waiting_chime import PEAK, SAMPLE_RATE, ChimePlayer, WaitingChime, render_chime
@@ -50,7 +49,6 @@ class Desk:
         engine = load_engine(f"super_speech_engine_chime_{tmp_path.name}")
         configure_runtime(engine, tmp_path)
         engine.SIGNAL_TICK = self.TICK
-        engine.QUIET_WAIT_MAX_S = 25.0
         engine.WAIT_FOR_QUIET.touch()
         clock = SimpleNamespace(
             **{**vars(time), "monotonic": lambda: self.now, "sleep": self.sleep}
@@ -73,7 +71,6 @@ class Desk:
                 start=lambda: self.chimes.append(self.now),
                 cut=lambda: self.cuts.append(self.now),
                 stop=lambda: self.stops.append(self.now),
-                audible=lambda: False,
             ),
             enabled=lambda: not engine.WAITING_CHIME_OFF.exists(),
             log=engine.log,
@@ -196,7 +193,7 @@ def test_a_text_that_takes_over_from_a_skipped_one_does_not_chime_again(
     desk: Desk,
 ) -> None:
     first, second = desk.queue(1), desk.queue(2)
-    desk.film = lambda _now: True
+    desk.film = lambda now: now < 20
     desk.actions = [(5.0, desk.engine.SKIP.touch)]
 
     assert desk.say(first) == "skip"
@@ -208,7 +205,7 @@ def test_a_text_that_takes_over_from_a_skipped_one_does_not_chime_again(
 
 def test_a_new_wait_after_speech_chimes_again(desk: Desk) -> None:
     first, second = desk.queue(1), desk.queue(2)
-    desk.film = lambda now: now < 10 or now > 12
+    desk.film = lambda now: now < 10 or 12 < now < 20
 
     desk.say(first)
     desk.say(second)
@@ -216,38 +213,8 @@ def test_a_new_wait_after_speech_chimes_again(desk: Desk) -> None:
     assert len(desk.chimes) == 2
 
 
-def test_a_text_that_waits_again_after_another_one_spoke_chimes_again(
-    desk: Desk,
-) -> None:
-    replayed, held = desk.queue(1), desk.queue(2)
-    desk.film = lambda now: 4 < now < 8 or now > 13
-    desk.say(replayed)
-    assert desk.engine.gap_wait(0.0, queue.Queue(), desk.state) is None
-    set_current(desk.engine, desk.state, held)
-    desk.play_piece(held, later=False)
-    assert len(desk.chimes) == 1
-
-    # Play on a History row skips the wait and puts the text it interrupts behind it
-    play = build_mutation(
-        desk.engine, "play", id=speechicle_id(desk.engine, replayed), voice=None
-    )
-    assert desk.engine.apply_play_mutation(queue.Queue(), desk.state, play) == "select"
-    assert desk.engine.queue_files_in_order() == [replayed, held]
-    desk.play_piece(replayed, later=False)
-    desk.engine.finish_chunk_playback(replayed, "done", True, desk.state)
-    desk.say(held)
-
-    assert [name for name, _at in desk.spoken] == [
-        replayed.name,
-        held.name,
-        replayed.name,
-        held.name,
-    ]
-    assert len(desk.chimes) == 2
-
-
 def test_a_new_wait_after_the_queue_emptied_chimes_again(desk: Desk) -> None:
-    desk.film = lambda _now: True
+    desk.film = lambda now: now < 20
     desk.actions = [(5.0, desk.engine.SKIP.touch)]
 
     assert desk.say(desk.queue(1)) == "skip"
@@ -259,19 +226,44 @@ def test_a_new_wait_after_the_queue_emptied_chimes_again(desk: Desk) -> None:
     assert len(desk.chimes) == 2
 
 
-def test_later_pieces_of_a_text_that_chimed_stay_quiet(desk: Desk) -> None:
-    # The voice starts over the film once the wait gives up, as does each later piece
-    desk.film = lambda _now: True
+def test_speech_waits_two_hours_for_a_film_to_end_with_one_chime(desk: Desk) -> None:
+    desk.engine.SIGNAL_TICK = 0.5
+    film_ends = 2 * 60 * 60
+    desk.film = lambda now: now < film_ends
 
-    desk.say(desk.queue(1), pieces=3)
+    assert desk.say(desk.queue(1)) == "done"
 
-    assert len(desk.spoken) == 3
     assert len(desk.chimes) == 1
+    [(_name, spoken)] = desk.spoken
+    assert film_ends < spoken <= film_ends + 2
+
+
+def test_dictations_during_one_long_wait_do_not_add_up_to_the_limit(desk: Desk) -> None:
+    desk.engine.DICTATION_WAIT_MAX_S = 5.0
+    desk.dictating = lambda now: 2 < now < 5 or 8 < now < 11 or 27 < now < 31
+    desk.film = lambda now: now < 28
+
+    desk.say(desk.queue(1))
+
+    assert desk.spoken[0][1] >= 31
+
+
+def test_a_dictation_mark_that_never_lapses_does_not_end_the_wait_for_a_film(
+    desk: Desk,
+) -> None:
+    desk.engine.DICTATION_WAIT_MAX_S = 5.0
+    desk.dictating = lambda _now: True
+    desk.film = lambda now: now < 20
+
+    desk.say(desk.queue(1))
+
+    assert desk.spoken[0][1] > 20
+    assert desk.chimes == []
 
 
 def test_a_film_that_starts_between_two_pieces_is_announced_once(desk: Desk) -> None:
     path = desk.queue(1)
-    desk.film = lambda _now: bool(desk.spoken)
+    desk.film = lambda now: 2 < now < 12
 
     desk.say(path, pieces=3)
 
@@ -399,25 +391,27 @@ class FakeDevice:
         self.OutputStream = OutputStream
 
 
-def wait_until_silent(player: ChimePlayer) -> None:
+def wait_until(done: Callable[[], bool]) -> None:
     deadline = time.monotonic() + 5
-    while player.audible():
-        assert time.monotonic() < deadline, "the chime never ended"
+    while not done():
+        assert time.monotonic() < deadline, "this never happened"
         time.sleep(0.005)
 
 
+def wait_until_closed(device: FakeDevice) -> None:
+    wait_until(lambda: device.events[-1:] == ["close"])
+
+
 @pytest.mark.parametrize("silent", [False, True])
-def test_the_player_is_audible_until_the_whole_chime_has_played(
+def test_the_player_plays_the_whole_chime_and_closes_its_stream(
     monkeypatch: pytest.MonkeyPatch, silent: bool
 ) -> None:
     device = FakeDevice()
     monkeypatch.setitem(sys.modules, "sounddevice", device)
     player = ChimePlayer(silent=silent, log=pytest.fail)
-    assert not player.audible()
 
     player.start()
-    assert player.audible()
-    wait_until_silent(player)
+    wait_until_closed(device)
 
     assert device.events == ["start", "close"]
     played = np.concatenate(device.blocks)[:, 0]
@@ -434,14 +428,10 @@ def test_stopping_the_player_closes_its_stream_before_speech_opens_one(
     monkeypatch.setitem(sys.modules, "sounddevice", device)
     player = ChimePlayer(silent=False, log=pytest.fail)
     player.start()
-    deadline = time.monotonic() + 5
-    while not device.events:
-        assert time.monotonic() < deadline, "the chime never started"
-        time.sleep(0.005)
+    wait_until(lambda: bool(device.events))
 
     player.stop()
 
-    assert not player.audible()
     assert device.events == ["start", "abort", "close"]
 
 
@@ -465,12 +455,12 @@ def test_a_chime_cut_while_its_device_opens_never_sounds(
 
     player.cut()
     may_open.set()
-    wait_until_silent(player)
+    wait_until_closed(device)
 
     assert device.events == ["close"]
 
 
-def test_a_device_that_takes_no_audio_does_not_stay_audible(
+def test_the_player_gives_up_on_a_device_that_takes_no_audio(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(waiting_chime, "PLAY_LIMIT_S", 0.05)
@@ -479,7 +469,7 @@ def test_a_device_that_takes_no_audio_does_not_stay_audible(
     player = ChimePlayer(silent=False, log=pytest.fail)
 
     player.start()
-    wait_until_silent(player)
+    wait_until_closed(device)
 
     assert device.events == ["start", "abort", "close"]
 
@@ -497,22 +487,28 @@ def test_a_broken_device_costs_only_the_chime(monkeypatch: pytest.MonkeyPatch) -
     player = ChimePlayer(silent=False, log=messages.append)
 
     player.start()
-    wait_until_silent(player)
+    wait_until(lambda: bool(messages))
 
     assert messages == ["waiting chime failed: no audio device"]
 
 
-def test_the_chime_counts_as_super_speech_being_audible(tmp_path: Path) -> None:
-    engine = load_engine("super_speech_engine_chime_audible")
-    configure_runtime(engine, tmp_path)
-    sounding = True
-    assert not engine._sound_is_audible()
+def test_status_says_the_same_before_and_during_the_chime(desk: Desk) -> None:
+    desk.film = lambda now: now < 5
+    statuses: list[tuple[int, dict]] = []
 
-    engine.waiting_chime = SimpleNamespace(audible=lambda: sounding)
-    assert engine._sound_is_audible()
+    def read_status() -> None:
+        desk.engine.publish_status(desk.state, force=True)
+        status = json.loads(desk.engine.STATUS.read_text(encoding="utf-8"))
+        del status["updated_at"]
+        statuses.append((len(desk.chimes), status))
 
-    sounding = False
-    assert not engine._sound_is_audible()
+    desk.actions = [(0.8, read_status), (1.5, read_status)]
+    desk.say(desk.queue(1))
+
+    [(chimes_before, before), (chimes_during, during)] = statuses
+    assert (chimes_before, chimes_during) == (0, 1)
+    assert before["waiting_for_quiet"] is True
+    assert during == before
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -560,14 +556,13 @@ def test_the_engine_loop_ends_the_wait_only_when_no_speech_is_queued(
     assert bool(emptied) is not queued
 
 
-def test_the_running_engine_publishes_the_chime_and_stops_it_on_exit(
+def test_the_running_engine_stops_the_chime_on_exit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     engine = load_engine("super_speech_engine_chime_serve")
     configure_runtime(engine, tmp_path)
     stopped: list[bool] = []
     player = SimpleNamespace(
-        audible=lambda: not stopped,
         cut=lambda: None,
         stop=lambda: stopped.append(engine.waiting_chime is not None),
     )
@@ -586,13 +581,7 @@ def test_the_running_engine_publishes_the_chime_and_stops_it_on_exit(
         lambda _pid: SimpleNamespace(playing=lambda: False),
     )
 
-    def run_until_published(*_args: object) -> None:
-        deadline = time.monotonic() + 5
-        while not engine.AUDIBLE_SPANS.exists():
-            assert time.monotonic() < deadline, "the chime was not published"
-            time.sleep(0.01)
-
-    monkeypatch.setattr(engine, "run_engine_loop", run_until_published)
+    monkeypatch.setattr(engine, "run_engine_loop", lambda *_args: None)
 
     engine.serve()
 
@@ -659,7 +648,7 @@ class FakeCoreAudio:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads Windows audio meters")
-def test_a_film_chimes_once_although_another_app_keeps_the_microphone_open(
+def test_a_film_chimes_once_beside_an_open_microphone_and_counts_as_no_speech(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     engine = load_engine("super_speech_engine_chime_open_microphone")
@@ -672,14 +661,9 @@ def test_a_film_chimes_once_although_another_app_keeps_the_microphone_open(
         other_audio, "windows_audio", FakeCoreAudio(lambda: time.monotonic() < film_ends)
     )
     monkeypatch.setattr(engine, "system_capture_devices", lambda: None)
-    chimes: list[float] = []
-    player = SimpleNamespace(
-        start=lambda: chimes.append(time.monotonic()),
-        cut=lambda: None,
-        stop=lambda: None,
-        audible=lambda: False,
-    )
-    monkeypatch.setattr(engine, "ChimePlayer", lambda **_settings: player)
+    # The chime stays on this device for two seconds, long enough to be noticed
+    device = FakeDevice(takes_audio=False)
+    monkeypatch.setitem(sys.modules, "sounddevice", device)
     outcomes: list[str | None] = []
 
     def hold_the_speechicle(*_args: object) -> None:
@@ -690,5 +674,5 @@ def test_a_film_chimes_once_although_another_app_keeps_the_microphone_open(
     engine.serve()
 
     assert outcomes == [None]
-    assert len(chimes) == 1
-    assert chimes[0] < film_ends
+    assert device.events == ["start", "abort", "close"]
+    assert not engine.AUDIBLE_SPANS.exists()

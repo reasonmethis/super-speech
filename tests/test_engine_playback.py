@@ -2392,26 +2392,7 @@ def test_next_speechicle_waits_while_another_app_plays_then_speaks(
     assert not state.waiting_for_quiet
     log = engine.LOG.read_text(encoding="utf-8")
     assert "waiting for other apps to be quiet" in log
-    assert "quiet; speaking after" in log
-
-
-def test_endless_sound_from_another_app_holds_speech_only_up_to_a_limit(
-    tmp_path: Path,
-) -> None:
-    engine = load_engine("super_speech_engine_wait_for_quiet_limit")
-    configure_runtime(engine, tmp_path)
-    engine.SIGNAL_TICK = 0.001
-    engine.QUIET_WAIT_MAX_S = 0.05
-    held = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
-    held.write_text("Held", encoding="utf-8")
-    state = engine.State()
-    engine._record_claim(state, held)
-    engine.other_audio_monitor = ScriptedOtherAudio(10**9)
-
-    assert engine.gap_wait(0.0, queue.Queue(), state) is None
-
-    assert not state.waiting_for_quiet
-    assert "speaking anyway" in engine.LOG.read_text(encoding="utf-8")
+    assert ": speaking" in log
 
 
 def test_skip_releases_a_speechicle_waiting_for_quiet(tmp_path: Path) -> None:
@@ -2486,7 +2467,7 @@ def test_next_speechicle_speaks_as_soon_as_the_dictation_mark_is_removed(
     assert not state.waiting_for_quiet
     log = engine.LOG.read_text(encoding="utf-8")
     assert "waiting for the user to finish dictating" in log
-    assert "quiet; speaking after" in log
+    assert ": speaking" in log
 
 
 def test_a_mark_that_stops_being_refreshed_releases_speech_once_stale(
@@ -2503,7 +2484,7 @@ def test_a_mark_that_stops_being_refreshed_releases_speech_once_stale(
 
     assert engine.DICTATING.exists()
     assert time.time() - last_refresh >= engine.DICTATION_STALE_S
-    assert "quiet; speaking after" in engine.LOG.read_text(encoding="utf-8")
+    assert ": speaking" in engine.LOG.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("signal", ["stale", "missing"])
@@ -2535,9 +2516,8 @@ def test_a_dictation_signal_that_never_lapses_holds_speech_only_up_to_a_limit(
     assert engine.gap_wait(0.0, queue.Queue(), state) is None
 
     assert not state.waiting_for_quiet
-    assert (
-        "still waiting for the user to finish dictating after 0s; speaking anyway"
-        in engine.LOG.read_text(encoding="utf-8")
+    assert "waiting for the user to finish dictating" in engine.LOG.read_text(
+        encoding="utf-8"
     )
 
 
@@ -2561,42 +2541,6 @@ class FinishingStream:
 
     def close(self) -> None:
         pass
-
-
-def test_a_long_dictation_does_not_use_up_the_wait_for_other_apps(
-    tmp_path: Path,
-) -> None:
-    engine = load_engine("super_speech_engine_dictating_separate_clocks")
-    state = _held_speechicle(engine, tmp_path)
-    engine.QUIET_WAIT_MAX_S = 0.5
-    engine.DICTATING.touch()
-    loud_until: list[float] = []
-
-    class LoudAfterTheTake:
-        def should_wait(self) -> bool:
-            return bool(loud_until) and time.monotonic() < loud_until[0]
-
-    engine.other_audio_monitor = LoudAfterTheTake()
-
-    def dictation_app() -> None:
-        # Dictates for longer than the other-apps limit, then another app talks
-        deadline = time.monotonic() + 0.7
-        while time.monotonic() < deadline:
-            engine.DICTATING.touch()
-            time.sleep(0.02)
-        loud_until.append(time.monotonic() + 0.2)
-        engine.DICTATING.unlink()
-
-    app = threading.Thread(target=dictation_app)
-    app.start()
-    assert engine.gap_wait(0.0, queue.Queue(), state) is None
-    released = time.monotonic()
-    app.join()
-
-    assert released >= loud_until[0]
-    log = engine.LOG.read_text(encoding="utf-8")
-    assert "waiting for other apps to be quiet" in log
-    assert "speaking anyway" not in log
 
 
 def test_a_later_piece_held_for_dictation_is_not_shown_waiting_once_it_plays(

@@ -94,8 +94,8 @@ same Queue and playback implementation.
 - Use Settings to switch appearance or reveal extra voices hidden by default
 - On Windows, turn on "Wait until other apps are quiet" in Settings so a new
   reply, and each later part of a long reply, waits until other apps, such as
-  another voice assistant, have been silent for a second. It waits at most a
-  minute. It is off by default
+  another voice assistant, have been silent for a second, however long that
+  takes. It is off by default
 - While that setting is on, a soft chime plays once when another app keeps
   speech from starting, so you know a reply is waiting and can pause the other
   app or go on. It stays silent while speech is paused and while you dictate

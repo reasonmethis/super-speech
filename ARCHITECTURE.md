@@ -173,10 +173,11 @@ Before each Speechicle starts, after its usual short gap, the engine waits
 until it has seen one second with no sound from other apps, so pauses between
 another voice's words do not count as quiet. Quiet counts only from when
 sampling began, so the first reply after idle time waits at least that second
-from when it was queued, usually while its first piece is still being prepared. Current shows "Waiting for quiet" in the
-window meanwhile. The wait gives up after 60 seconds so endless sound, such as
-music, cannot hold speech forever. Pause, Skip, Play, and other commands work
-during the wait, and a row started with Play skips it.
+from when it was queued, usually while its first piece is still being prepared.
+Current shows "Waiting for quiet" in the window meanwhile. The wait has no time
+limit: speech never starts over another app's sound by itself. Pause, Skip,
+Play, and other commands work during the wait, and a row started with Play skips
+it before its first piece.
 
 Each later piece of a Speechicle waits the same way before it starts. The gap
 while the next piece is prepared can pass one second, and another app that
@@ -188,7 +189,7 @@ finish, as it does during playback.
 ### The waiting chime
 
 Someone watching a film cannot see that speech waits for it, so a soft chime of
-three notes says so once. It sounds when another app has been playing for a full
+two notes says so once. It sounds when another app has been playing for a full
 second. The second of quiet that every reply waits for, even in a silent room,
 and a short notification sound therefore stay without a chime.
 
@@ -196,11 +197,8 @@ A wait lasts until speech starts or the queue empties, and it chimes at most
 once. Speech that joins the queue meanwhile, or takes over from a skipped row,
 does not chime. Another app that pauses for under a second is still the same
 wait. If it pauses for longer and nothing else holds speech, speech starts,
-which ends the wait, so the next Speechicle may chime again. The Speechicle that
-speaks first after a chime stays quiet in its later pieces, even if Play started
-it past the wait. Otherwise a wait that begins between two pieces chimes. If
-another Speechicle speaks in between, as when Play on a History row interrupts,
-the interrupted one waits anew and may chime again.
+which ends the wait, so the next Speechicle may chime again. So may a later
+piece of the same one, when the other app has started again.
 
 The chime never starts while the user dictates, as marked by `dictating.alive`
 (see below), or while speech is paused. If another app still plays once that
@@ -213,9 +211,9 @@ chimes once, like a film.
 The engine makes the notes itself at a fixed level, separate from the voice's,
 and plays them from its own process, so the sound meters skip them as they skip
 speech. The chime is not a Speechicle and appears in neither the timeline nor
-status. It does count as Super Speech being audible: it is published in
-`audible-spans.json`, and the microphone mute, when turned on, covers it. The
-chime is on unless the runtime folder holds `WAITING_CHIME_OFF`, which the
+status. It is no speech either, so other apps do not find it in
+`audible-spans.json`, and the microphone mute does not cover it. The chime is on
+unless the runtime folder holds `WAITING_CHIME_OFF`, which the
 Settings option "Play a soft chime when waiting" creates and removes.
 
 ### Waiting while the user dictates
@@ -230,10 +228,9 @@ crashes cannot remove the file, so a file left untouched for two seconds counts
 as removed. No setting turns this on; only a dictation app writes the file, on
 any platform. Current shows "Waiting for quiet" meanwhile. The wait gives up
 after 10 minutes, so a signal that never ends cannot hold speech forever.
-Each reason keeps its own clock, so a long dictation does not use up the
-60 seconds speech may wait for other apps afterwards. A row the user picks to
-play skips the wait before its first piece, as it does for other apps.
-WhisperPilot writes this file.
+Speech then still waits for other apps to go quiet, when that is turned on. A
+row the user picks to play skips the wait before its first piece, as it does for
+other apps. WhisperPilot writes this file.
 
 ## Voice models
 

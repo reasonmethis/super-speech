@@ -5,7 +5,8 @@ waiting for quiet. The chime says so once, and they pause the film or go on.
 
 `WaitingChime` decides when to sound and `ChimePlayer` makes the sound. The
 engine's own process plays it, so `other_audio` does not mistake it for another
-app. It is no Speechicle, so it never enters the queue, History, or status.
+app. It is no Speechicle and no speech, so it never enters the queue, History,
+status, or the audible spans that other apps read.
 """
 
 from __future__ import annotations
@@ -23,8 +24,7 @@ SAMPLE_RATE = 24_000
 PEAK = 0.25
 ATTACK_S = 0.012
 FADE_OUT_S = 0.12
-# A device that takes no audio must not keep the chime counted as audible, which
-# would keep microphones muted
+# A device that takes no audio at first must not sound the chime much later
 PLAY_LIMIT_S = 2.0
 
 
@@ -36,38 +36,30 @@ class Partial(NamedTuple):
     decay_s: float
 
 
-class ChimeSound(NamedTuple):
-    notes: tuple[tuple[float, float], ...]
-    """Start time in seconds and pitch in Hz of each note."""
-    partials: tuple[Partial, ...]
-    length_s: float
+# Two rising notes, F5 and C6, short and wooden like a marimba's: start in
+# seconds and pitch in Hz
+NOTES = ((0.0, 698.46), (0.14, 1046.50))
+PARTIALS = (Partial(1, 1.0, 0.11), Partial(4, 0.18, 0.03))
+LENGTH_S = 0.5
 
 
-# Three rising notes, G5 C6 E6
-CHIME = ChimeSound(
-    notes=((0.0, 783.99), (0.11, 1046.50), (0.22, 1318.51)),
-    partials=(Partial(1, 1.0, 0.16), Partial(2, 0.22, 0.09), Partial(3, 0.05, 0.05)),
-    length_s=0.6,
-)
-
-
-def render_chime(sound: ChimeSound = CHIME) -> Any:
+def render_chime() -> Any:
     """Return the chime as mono float32 samples at `SAMPLE_RATE`."""
     import numpy as np
 
-    times = np.arange(int(sound.length_s * SAMPLE_RATE)) / SAMPLE_RATE
+    times = np.arange(int(LENGTH_S * SAMPLE_RATE)) / SAMPLE_RATE
     audio = np.zeros_like(times)
-    for start, pitch in sound.notes:
+    for start, pitch in NOTES:
         since = np.maximum(times - start, 0.0)
         attack = np.sin(np.minimum(since / ATTACK_S, 1.0) * np.pi / 2) ** 2
-        for ratio, level, decay_s in sound.partials:
+        for ratio, level, decay_s in PARTIALS:
             audio += (
                 level
                 * attack
                 * np.exp(-since / decay_s)
                 * np.sin(2 * np.pi * pitch * ratio * since)
             )
-    left = (sound.length_s - times) / FADE_OUT_S
+    left = (LENGTH_S - times) / FADE_OUT_S
     audio *= np.sin(np.minimum(left, 1.0) * np.pi / 2) ** 2
     return (audio * PEAK / np.abs(audio).max()).astype(np.float32)
 
@@ -85,10 +77,6 @@ class ChimePlayer:
         self._log = log
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
-
-    def audible(self) -> bool:
-        thread = self._thread
-        return thread is not None and thread.is_alive()
 
     def start(self) -> None:
         self.stop()
@@ -151,15 +139,12 @@ class Player(Protocol):
 
     def stop(self) -> None: ...
 
-    def audible(self) -> bool: ...
-
 
 class WaitingChime:
     """Sound at most once in each wait.
 
     A wait lasts until speech starts or the queue empties, so a Speechicle that
     joins the queue, or takes over from a skipped one, does not sound again.
-    Neither does a later piece of a Speechicle whose wait already sounded.
     """
 
     def __init__(
@@ -173,12 +158,10 @@ class WaitingChime:
         self._enabled = enabled
         self._log = log
         self._wait_sounded = False
-        # The Speechicle that ended a wait that sounded, until another one speaks
-        self._sounded_name: str | None = None
 
     def held(self, name: str | None) -> None:
         """Sound unless this wait already did; only another app's sound holds `name`."""
-        if self._wait_sounded or name == self._sounded_name or not self._enabled():
+        if self._wait_sounded or not self._enabled():
             return
         self._wait_sounded = True
         self._log(f"waiting chime for {name}")
@@ -191,18 +174,10 @@ class WaitingChime:
     def stop(self) -> None:
         self._player.stop()
 
-    def speech_starting(self, name: str) -> None:
+    def speech_starting(self) -> None:
         self._player.stop()
-        if self._wait_sounded:
-            self._sounded_name = name
-        elif name != self._sounded_name:
-            self._sounded_name = None
         self._wait_sounded = False
 
     def queue_emptied(self) -> None:
         self._player.cut()
         self._wait_sounded = False
-        self._sounded_name = None
-
-    def audible(self) -> bool:
-        return self._player.audible()

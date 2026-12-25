@@ -202,8 +202,6 @@ AVAILABLE_VOICES: set[str] = set()  # populated in main() once kokoro loads
 POLL_INTERVAL = 0.2   # idle poll cadence
 SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
-# Endless sound, such as music, must not hold speech forever
-QUIET_WAIT_MAX_S = 60.0
 # A dictation app that dies cannot remove its file, so a file left untouched
 # this long counts as removed
 DICTATION_STALE_S = 2.0
@@ -2700,15 +2698,19 @@ def _hold_for_quiet(
     """Return what the next Speechicle should keep waiting for, the user to
     finish dictating or other apps to go quiet, or None to speak.
 
-    `waited` holds the unpaused seconds spent on each reason, so time spent on
-    one never uses up the other's limit."""
-    if user_is_dictating():
-        reason, limit = "the user to finish dictating", DICTATION_WAIT_MAX_S
+    `waited` holds the unpaused seconds spent on each reason. Only one unbroken
+    dictation has a limit."""
+    dictation = "the user to finish dictating"
+    dictating = user_is_dictating()
+    if not dictating:
+        waited.pop(dictation, None)
+    if dictating and waited.get(dictation, 0.0) < DICTATION_WAIT_MAX_S:
+        reason = dictation
     elif other_audio_monitor is not None and other_audio_monitor.should_wait():
-        reason, limit = "other apps to be quiet", QUIET_WAIT_MAX_S
+        reason = "other apps to be quiet"
     else:
-        reason, limit = None, 0.0
-    if reason is not None and waited.get(reason, 0.0) < limit:
+        reason = None
+    if reason is not None:
         _sound_waiting_chime(held_chunk_name)
         if reason not in waited:
             waited[reason] = 0.0
@@ -2718,14 +2720,7 @@ def _hold_for_quiet(
             publish_status(st, force=True)
         return reason
     if st.waiting_for_quiet:
-        log(
-            f"WAIT_FOR_QUIET {held_chunk_name}: "
-            + (
-                f"still waiting for {reason} after {waited[reason]:.0f}s; speaking anyway"
-                if reason is not None
-                else f"quiet; speaking after {sum(waited.values()):.1f}s"
-            )
-        )
+        log(f"WAIT_FOR_QUIET {held_chunk_name}: speaking")
     return None
 
 
@@ -2791,7 +2786,7 @@ def play_one(
                 # The status published below must not still say the piece waits
                 st.waiting_for_quiet = False
                 if waiting_chime is not None:
-                    waiting_chime.speech_starting(path.name)
+                    waiting_chime.speech_starting()
                 playback_control.attach(playback)
                 t0 = time.time()
                 stream = sd.OutputStream(
@@ -3202,13 +3197,6 @@ def _speech_is_queued() -> bool:
         return False
 
 
-def _sound_is_audible() -> bool:
-    """Whether the engine makes sound right now, with its voice or its chime."""
-    return playback_control.audible() or (
-        waiting_chime is not None and waiting_chime.audible()
-    )
-
-
 def serve() -> None:
     """Run the single engine process until a stop command or interruption."""
     global _playback_marker_executor, other_audio_monitor, waiting_chime
@@ -3237,7 +3225,7 @@ def serve() -> None:
                 )
             )
         audibility_watcher = AudibilityWatcher(
-            _sound_is_audible, audibility_listeners
+            playback_control.audible, audibility_listeners
         )
         audibility_watcher.start()
         other_audio = system_other_audio(os.getpid())
@@ -3269,10 +3257,9 @@ def serve() -> None:
             control_server.stop()
         if waiting_chime is not None:
             waiting_chime.stop()
+            waiting_chime = None
         if audibility_watcher is not None:
             audibility_watcher.stop()
-        # Only now, because the watcher's thread asks whether the chime is audible
-        waiting_chime = None
         if other_audio_monitor is not None:
             other_audio_monitor.stop()
             other_audio_monitor = None
