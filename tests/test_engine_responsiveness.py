@@ -161,6 +161,7 @@ def test_restarting_a_held_row_keeps_its_new_rendering(
 ) -> None:
     engine = load_engine("responsive_held_restart")
     configure_runtime(engine, tmp_path)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
     prepare_timeline(engine)
     held = engine.QUEUE / history_row(engine, 1).name
     (engine.SPOKEN / held.name).replace(held)
