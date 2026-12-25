@@ -1423,6 +1423,31 @@ def test_stale_buffered_completion_cannot_clear_replacement_current(
     assert state.current_projection is replacement_projection
 
 
+def test_restarting_current_keeps_the_new_start_after_the_old_piece_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("super_speech_engine_restart_current_settles")
+    configure_runtime(engine, tmp_path)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
+    current = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    current.write_text("Current", encoding="utf-8")
+    state = engine.State()
+    set_current(engine, state, current)
+    _, old_generation = engine._record_claim(state, current)
+
+    request_mutation(
+        engine, "play", id=speechicle_id(engine, current), voice=None, restart=True
+    )
+    assert engine.process_mutation_requests(queue.Queue(), state) == "select"
+    _, new_generation = engine._record_claim(state, current)
+    assert engine.finish_chunk_playback(current, "select", False, state)
+
+    assert engine.buffered_piece_is_stale(state, current.name, old_generation)
+    assert state.claims == {current.name: new_generation}
+    # The restarted text starts at once, although another app may be playing
+    assert engine.consume_initial_gap_skip(state, current.name)
+
+
 def test_queue_mutation_keeps_an_active_playback_claim_without_buffered_audio(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -2893,7 +2893,11 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
     """
     if outcome == "done" and not last:
         return False
-    released = outcome in {"select", "clear", "fatal"} or archive(path)
+    if outcome == "select":
+        # Play has already replaced the claims and Current. Restarting this very
+        # Speechicle keeps its filename, so clearing by filename would undo that
+        return True
+    released = outcome in {"clear", "fatal"} or archive(path)
     with st.lock:
         if released:
             st.claims.pop(path.name, None)
