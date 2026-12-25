@@ -430,3 +430,26 @@ def test_rows_that_left_the_screen_are_forgotten(tmp_path: Path) -> None:
     _, shown = storage.history_snapshot(2)
     assert [item["text"] for item in shown] == ["Reply 4", "Reply 3"]
     assert {row["text"] for row in storage._rows.values()} == {"Reply 4", "Reply 3"}
+
+
+def test_a_finished_move_succeeds_when_the_queue_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = prepared_storage(tmp_path)
+    path = storage.reserve("af_heart", None, "Reply")
+    storage.history_snapshot(2)
+    execute_plan = storage._execute_plan
+
+    def then_block_the_queue(plan) -> None:
+        execute_plan(plan)
+
+        def blocked(_directory: Path) -> list[Path]:
+            raise PermissionError("busy")
+
+        monkeypatch.setattr(storage, "_speech_files", blocked)
+
+    monkeypatch.setattr(storage, "_execute_plan", then_block_the_queue)
+
+    assert storage.archive(path)
+    assert not path.exists()
+    assert not storage._rows

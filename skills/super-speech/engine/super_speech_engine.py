@@ -208,6 +208,8 @@ PHONON_ARTIFACTS = {
 DEFAULT_VOICE = "af_bella"
 AVAILABLE_VOICES: set[str] = set()  # populated by list_voices() when the engine starts
 POLL_INTERVAL = 0.2   # idle poll cadence
+# The app restarts an engine that stopped, so a load that never ends must stop it
+MODEL_LOAD_TIMEOUT_S = 120
 FILE_POLL_S = 0.01    # how often to look for a file another thread or process writes
 IDLE_STATUS_S = 1.0   # how often to publish a status that only says the engine lives
 SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
@@ -1682,6 +1684,7 @@ class State:
         # Active playback-boundary item, including synthesis and inter-item gaps
         self.current_projection: CurrentProjection | None = None
         self.read_failures: dict[str, float] = {}
+        self.model_loaded = threading.Event()
         self.stop = threading.Event()    # tell the worker to exit
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
         self.waiting_for_quiet = False   # Current is held for dictation or other apps
@@ -1864,7 +1867,12 @@ _status_failure_started: float | None = None
 
 
 def _fingerprint_row(item: dict[str, object]) -> dict[str, object]:
-    return {key: item.get(key) for key in ("id", "voice", "source", "inbox")}
+    row: dict[str, object] = {
+        key: item.get(key) for key in ("id", "voice", "source", "inbox")
+    }
+    # A row whose text could not be read at first must be shown once it can
+    row["has_text"] = bool(item.get("text"))
+    return row
 
 
 def timeline_fingerprint(
@@ -2343,7 +2351,6 @@ MutationEffect = Literal["queue_changed", "select", "clear"]
 def process_mutation_requests(
     buf: "queue.Queue[BufferedPiece]",
     st: State,
-    held_chunk_name: str | None = None,
 ) -> MutationEffect | None:
     """Apply claimable mutations in order and return their playback effect.
 
@@ -2486,8 +2493,6 @@ def process_mutation_requests(
                 result_id=result_id,
             ):
                 break
-    if effect in {"select", "clear"} and held_chunk_name is not None:
-        invalidate_claim(st, held_chunk_name)
     return effect
 
 
@@ -2731,7 +2736,7 @@ def gap_wait(
             if consume_control(INTERRUPT):
                 reject_pending_requests("engine interrupted before command was applied", st)
                 return "interrupt"
-            mutation_effect = process_mutation_requests(buf, st, held_chunk_name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
                 return mutation_effect
             if mutation_effect == "queue_changed" and (
@@ -3073,6 +3078,7 @@ def _load_and_synthesize(buf: "queue.Queue[BufferedPiece]", st: State) -> None:
         if not _speech_is_queued():
             warmup(synthesizer)
         consume(WARMUP)
+        st.model_loaded.set()
         synth_worker(synthesizer, buf, st)
     except Exception:
         # Without this thread nothing would be spoken again, so the engine must stop
@@ -3096,6 +3102,7 @@ def run_engine_loop(
         sys.exit(1)
 
     list_voices()
+    load_deadline = time.monotonic() + MODEL_LOAD_TIMEOUT_S
     # The player answers commands while the voice model, by far the slowest part of
     # startup, loads in the worker
     buf: "queue.Queue[BufferedPiece]" = queue.Queue(maxsize=BUFFER_MAX)
@@ -3113,6 +3120,9 @@ def run_engine_loop(
         while True:
             # Cleared before looking, so a signal sent during a pass starts the next one
             player_wake.clear()
+            if not st.model_loaded.is_set() and time.monotonic() > load_deadline:
+                log(f"the voice model did not load within {MODEL_LOAD_TIMEOUT_S}s")
+                st.stop.set()
             if st.stop.is_set():
                 log("engine stopping after the failure above")
                 return
@@ -3176,7 +3186,7 @@ def run_engine_loop(
             ):
                 continue
 
-            mutation_effect = process_mutation_requests(buf, st, buffered.path.name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect is not None and (
                 mutation_effect != "queue_changed"
                 or buffered_piece_is_stale(
@@ -3206,14 +3216,12 @@ def run_engine_loop(
                 if outcome == "fatal":
                     log("engine stopping during the inter-chunk gap")
                     return
-                if outcome == "select":
-                    invalidate_claim(st, buffered.path.name)
-                    continue
                 if outcome == "stop":
                     invalidate_claim(st, buffered.path.name)
                     log("STOP (gap); exiting")
                     return
-                if outcome in {"clear", "queue_changed"}:
+                if outcome in {"select", "clear", "queue_changed"}:
+                    # The command already released the claims it ended
                     continue
                 if outcome == "skip":
                     finish_chunk_playback(buffered.path, "skip", True, st)

@@ -331,7 +331,9 @@ class SpeechSynthesizer:
         if kept is not None:
             return kept
         audio, sample_rate = self.render(text, voice=voice, speed=speed, lang=lang)
-        self.rendered.add(voice, text, audio, sample_rate)
+        # Silence takes no room, so the size limit would never drop it
+        if audio.size:
+            self.rendered.add(voice, text, audio, sample_rate)
         return audio, sample_rate
 
     def render(

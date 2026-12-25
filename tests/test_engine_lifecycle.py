@@ -1172,7 +1172,7 @@ def test_waiting_mutation_preserves_mid_speechicle_piece_stream(
         )
 
     assert (
-        engine.process_mutation_requests(buffered, state, held_piece.path.name)
+        engine.process_mutation_requests(buffered, state)
         == "queue_changed"
     )
 

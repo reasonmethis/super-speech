@@ -265,6 +265,15 @@ def test_a_piece_is_rendered_once_per_voice_until_newer_audio_replaces_it():
     assert renders("One", "bm_fable")
 
 
+def test_empty_audio_is_not_kept() -> None:
+    synthesizer = SpeechSynthesizer(Mock(), Path())
+    synthesizer.kokoro.create.return_value = np.zeros(0, dtype=np.float32), 24000
+
+    synthesizer.create("...", voice="af_heart", speed=1.0, lang="en-us")
+
+    assert not synthesizer.rendered._pieces
+
+
 def test_windows_speech_is_rendered_every_time_because_its_voice_can_change(monkeypatch):
     monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
     synthesizer = SpeechSynthesizer(Mock(), Path("models"))

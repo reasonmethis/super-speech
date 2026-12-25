@@ -868,7 +868,14 @@ class TimelineStorage:
     def _forget_hidden_rows(self) -> None:
         """Remember only the rows that are on screen, however long the engine runs."""
         shown = {item["id"] for item in self._history_items}
-        shown.update(self.public_id(path) for path in self._speech_files(self.paths.queue))
+        try:
+            shown.update(
+                self.public_id(path) for path in self._speech_files(self.paths.queue)
+            )
+        except OSError:
+            # The files have already moved, so this must not make the command fail
+            self._rows.clear()
+            return
         self._rows = {name: row for name, row in self._rows.items() if row["id"] in shown}
 
     def history_snapshot(self, limit: int) -> tuple[int, list[dict[str, object]]]:

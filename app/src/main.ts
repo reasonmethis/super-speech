@@ -2100,7 +2100,9 @@ function showExpansion(row: TimelineRow): void {
 
 function showExpandedItem(): void {
   for (const row of timelineRows.values()) {
-    if (row.element.classList.contains("is-expanded") !== (row.item.id === expandedItemId)) {
+    const expanded = row.item.id === expandedItemId;
+    // The class alone can be ahead: it stays while a click's collapse waits
+    if (row.element.classList.contains("is-expanded") !== expanded || row.fullText.hidden === expanded) {
       showExpansion(row);
     }
   }

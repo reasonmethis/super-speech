@@ -134,6 +134,53 @@ def test_a_model_that_cannot_load_stops_the_engine(
     assert "model file is damaged" in engine.LOG.read_text(encoding="utf-8")
 
 
+def test_a_model_load_that_never_ends_stops_the_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("responsive_load_timeout")
+    running = RunningEngine(engine, monkeypatch, tmp_path)
+    monkeypatch.setattr(engine, "MODEL_LOAD_TIMEOUT_S", -1)
+    running.run()
+
+    assert running.status()["state"] == "stopped"
+    assert "did not load" in engine.LOG.read_text(encoding="utf-8")
+    running.model_may_load.set()
+
+
+def test_a_row_whose_text_could_be_read_later_is_a_change(tmp_path: Path) -> None:
+    engine = load_engine("responsive_recovered_text")
+    row = {"id": "1", "voice": "af_heart", "text": ""}
+
+    unread = engine.timeline_fingerprint(None, [], 1, [row])
+
+    assert engine.timeline_fingerprint(None, [], 1, [{**row, "text": "Hello"}]) != unread
+
+
+def test_restarting_a_held_row_keeps_its_new_rendering(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("responsive_held_restart")
+    configure_runtime(engine, tmp_path)
+    prepare_timeline(engine)
+    held = engine.QUEUE / history_row(engine, 1).name
+    (engine.SPOKEN / held.name).replace(held)
+    state = engine.State()
+    engine.replace_current_projection(state, held.name, "Reply 1", started_by_hand=False)
+    engine._record_claim(state, held)
+    claimed_again = []
+
+    def claim_at_once(st) -> None:
+        if held.name not in st.claims:
+            claimed_again.append(engine._record_claim(st, held)[1])
+
+    monkeypatch.setattr(engine, "wake_worker", claim_at_once)
+    request_mutation(engine, "play", id=speechicle_id(engine, held), restart=True)
+
+    assert engine.gap_wait(60, queue.Queue(), state) == "select"
+    assert state.claims == {held.name: claimed_again[0]}
+    assert len(claimed_again) == 1
+
+
 def test_new_speech_starts_without_waiting_for_a_poll(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
