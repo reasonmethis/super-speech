@@ -2825,7 +2825,7 @@ def play_one(
                 reject_pending_requests(
                     "engine interrupted before command was applied", st
                 )
-                return "interrupt"
+                return "interrupt" if stream is not None else "interrupt_while_held"
             consume_continue(st)
             mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
@@ -2903,7 +2903,9 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
         # Play has already replaced the claims and Current. Restarting this very
         # Speechicle keeps its filename, so clearing by filename would undo that
         return True
-    released = outcome in {"clear", "fatal"} or archive(path)
+    # A Speechicle still waiting for quiet stays queued, so the next engine reads it
+    keeps_file = outcome in {"clear", "fatal", "interrupt_while_held"}
+    released = keeps_file or archive(path)
     with st.lock:
         if released:
             st.claims.pop(path.name, None)
@@ -3139,7 +3141,7 @@ def run_engine_loop(
             if finished:
                 publish_status(st, force=True)
 
-            if outcome == "interrupt":
+            if outcome in {"interrupt", "interrupt_while_held"}:
                 log("exiting on interrupt")
                 return
             if st.saw_stop and (buffered.is_last_piece or outcome == "skip"):

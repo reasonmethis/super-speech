@@ -2656,6 +2656,57 @@ def test_a_later_piece_waits_for_other_apps_only_when_asked(
         assert "WAIT_FOR_QUIET" not in log
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_interrupt_keeps_a_speechicle_queued_only_while_a_piece_waits_for_quiet(
+    tmp_path: Path, held: bool
+) -> None:
+    engine = load_engine(f"super_speech_engine_piece_interrupt_{held}")
+    configure_runtime(engine, tmp_path)
+    engine.SIGNAL_TICK = 0.001
+    path = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    path.write_text("Two pieces", encoding="utf-8")
+    state = engine.State()
+    engine._record_claim(state, path)
+    set_current(engine, state, path)
+    engine.other_audio_monitor = ScriptedOtherAudio(10**9, lambda: None)
+    started: list[bool] = []
+
+    class PlayingStream:
+        """Start, but never reach the end of the piece."""
+
+        def __init__(self, **_settings) -> None:
+            self.active = True
+
+        def start(self) -> None:
+            started.append(True)
+
+        def abort(self) -> None:
+            self.active = False
+
+        def close(self) -> None:
+            pass
+
+    engine.INTERRUPT.touch()
+    outcome = engine.play_one(
+        SimpleNamespace(CallbackStop=CallbackStop, OutputStream=PlayingStream),
+        path,
+        np.ones(4, dtype=np.float32),
+        1000,
+        "piece",
+        queue.Queue(),
+        state,
+        hold_for_quiet=held,
+    )
+
+    assert bool(started) is not held
+    assert engine.finish_chunk_playback(path, outcome, False, state)
+    assert path.exists() is held
+    assert (engine.SPOKEN / path.name).exists() is not held
+    assert state.claims == {}
+    assert state.current_projection is None
+    assert not state.stop.is_set()
+
+
 def test_stop_while_a_later_piece_waits_for_quiet_lets_the_speechicle_finish(
     tmp_path: Path,
 ) -> None:
