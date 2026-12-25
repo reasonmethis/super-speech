@@ -115,6 +115,17 @@ def test_mutation_claim_does_not_skip_a_locked_earlier_request(
     assert not list(engine.BASE.glob("MUTATION.*.claim"))
 
 
+def test_speech_starts_with_one_sentence_then_packs_whole_sentences() -> None:
+    engine = load_engine("super_speech_engine_piece_growth")
+    text = "Ready? Steady. Go! Go! Go! Go! Go! Go! Go! Go!"
+    assert engine.split_text(text, 15) == [
+        "Ready?", "Steady.", "Go! Go! Go!", "Go! Go! Go! Go!", "Go!",
+    ]
+    name = "1. Dr. J. Smith crossed the street."
+    assert engine.split_text(name + " Next.", 10) == [name, "Next."]
+    assert engine.split_text(text, 0) == [text]
+
+
 def test_split_text_pieces_retains_source_ranges_with_unicode_and_spacing() -> None:
     engine = load_engine("super_speech_engine_piece_ranges")
     text = "First 😀 sentence.\n\nSecond sentence?   Third sentence."
@@ -1142,10 +1153,7 @@ def test_waiting_mutation_preserves_mid_speechicle_piece_stream(
             engine, "archive", id=speechicle_id(engine, waiting)
         )
 
-    assert (
-        engine.process_mutation_requests(buffered, state, held_piece.path.name)
-        == "queue_changed"
-    )
+    assert engine.process_mutation_requests(buffered, state) == "queue_changed"
 
     committed_result(engine, request_id)
     assert held_piece.audio == "piece 3"

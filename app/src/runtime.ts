@@ -789,7 +789,11 @@ export function adoptTimelineSnapshot(
   const newEngineProcess = candidate.engine_running &&
     candidate.engine_pid !== null &&
     candidate.engine_pid !== current.engine_pid;
-  if (newEngineProcess && candidate.state === "loading") {
+  // Show saved rows on first launch, but keep visible rows during a restart
+  if (
+    newEngineProcess && candidate.state === "loading" &&
+    (current.current !== null || current.history.length > 0)
+  ) {
     return {
       ...current,
       state: "loading",

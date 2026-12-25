@@ -51,8 +51,10 @@ Speechicle. A `piece` always means one smaller synthesis unit inside it.
 7. After the last piece finishes, the stored file moves from Queue to `spoken/`
    and appears in History
 
-Preparing smaller pieces reduces the delay before speech begins. The pieces do
-not become separate rows and do not change replay behavior.
+The first sentence plays on its own. Each following piece can grow by the
+length of the previous piece until it reaches the configured target. A single
+long sentence can exceed that target. All pieces share one row and replay
+together.
 
 ## Stored data
 
@@ -284,8 +286,9 @@ voices resets an archived manual default to Heart.
 
 The synthesis worker keeps up to 128 recent pieces and 32 MiB of samples in
 memory. Matching text, voice, speed, and language can reuse those samples on
-replay. Each playback gets its own position and pause state. The cache is
-discarded when the engine exits and never writes audio to disk.
+replay. Windows speech bypasses the cache because the system default voice can
+change between plays. Each playback gets its own position and pause state.
+The cache is discarded when the engine exits and never writes audio to disk.
 
 ## Commands and saved timeline changes
 
@@ -304,7 +307,8 @@ worker when the queue changes, and the worker wakes the player with ready audio.
 Pause and Resume use an ordered `PAUSE` marker, so paused Current speech and an
 empty Holding timeline stay paused across an engine restart. Skip, Stop, and
 Interrupt name the engine process they belong to, so an old destructive command
-cannot affect a replacement process.
+cannot affect a replacement process. Quitting before the first speech sample
+leaves the message in Queue, even if the stream opened while paused.
 
 Pause and Resume return only after the live audio object acknowledges the
 applied state. A single ordered background writer then saves the compatibility
@@ -368,8 +372,9 @@ agent commands.
 
 Only the process holding `engine.lock` may prepare the runtime. It first removes
 stale command markers from the previous process, then publishes Loading status
-and a heartbeat. The app can show a real startup state even when an old timeline
-takes time to upgrade.
+and a heartbeat. A fresh window can show saved History while Kokoro loads.
+During an engine restart the window keeps its existing rows until the new
+engine is ready.
 
 Preparation runs before normal work:
 

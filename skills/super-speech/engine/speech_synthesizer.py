@@ -257,6 +257,9 @@ class SpeechSynthesizer:
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
         """Reuse samples within this worker, leaving playback and claims to the engine."""
+        # The Windows default voice can change without changing its voice ID
+        if voice == WINDOWS_VOICE:
+            return self._synthesize(text, voice, speed, lang)
         key = (text, voice, speed, lang)
         if key in self._recent:
             self._recent.move_to_end(key)

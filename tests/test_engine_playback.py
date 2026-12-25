@@ -1365,14 +1365,38 @@ def test_queue_mutation_preserves_the_current_piece_held_before_playback(
         before_id=speechicle_id(engine, waiting),
     )
 
-    assert (
-        engine.process_mutation_requests(queue.Queue(), state, held_path.name)
-        == "queue_changed"
-    )
+    assert engine.process_mutation_requests(queue.Queue(), state) == "queue_changed"
     assert state.claims == {held_path.name: old_generation}
     assert not engine.buffered_piece_is_stale(
         state, held_path.name, old_generation
     )
+
+
+def test_replay_claimed_during_a_gap_survives_the_old_claim_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("super_speech_engine_replay_during_gap")
+    configure_runtime(engine, tmp_path)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
+    current = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    current.write_text("Current", encoding="utf-8")
+    state = engine.State()
+    set_current(engine, state, current)
+    _, old_generation = engine._record_claim(state, current)
+    request_mutation(
+        engine, "play", id=speechicle_id(engine, current), voice=None, restart=True
+    )
+    original_apply = engine.apply_play_mutation
+
+    def apply_then_claim(buffer, current_state, request):
+        result = original_apply(buffer, current_state, request)
+        # The worker can reclaim the file as soon as the mutation releases the lock
+        assert engine.claim_next_queued_chunk_with_generation(current_state) is not None
+        return result
+
+    monkeypatch.setattr(engine, "apply_play_mutation", apply_then_claim)
+    assert engine.gap_wait(1, queue.Queue(), state) == "select"
+    assert state.claims[current.name] != old_generation
 
 
 def test_stale_worker_release_preserves_a_replacement_current_claim(
@@ -2654,6 +2678,30 @@ def test_a_later_piece_waits_for_other_apps_only_when_asked(
     else:
         assert started_while_loud == []
         assert "WAIT_FOR_QUIET" not in log
+
+
+def test_quit_keeps_unheard_speech_queued_when_the_stream_opens_paused(
+    tmp_path: Path,
+) -> None:
+    engine = load_engine("super_speech_engine_quit_paused")
+    configure_runtime(engine, tmp_path)
+    path = engine.QUEUE / "001-sp_00000000000000000000000000000001-af_heart-say.txt"
+    path.write_text("Unheard", encoding="utf-8")
+    state = engine.State()
+    set_current(engine, state, path)
+    engine.PAUSE.touch()
+    engine.INTERRUPT.touch()
+    FinishingStream.started = []
+    sounddevice = SimpleNamespace(CallbackStop=CallbackStop, OutputStream=FinishingStream)
+
+    outcome = engine.play_one(
+        sounddevice, path, np.ones(4, dtype=np.float32), 1000, "speechicle", queue.Queue(), state
+    )
+
+    assert FinishingStream.started == ["start"]
+    assert engine.finish_chunk_playback(path, outcome, True, state)
+    assert path.exists()
+    assert not (engine.SPOKEN / path.name).exists()
 
 
 @pytest.mark.parametrize("held", [True, False])

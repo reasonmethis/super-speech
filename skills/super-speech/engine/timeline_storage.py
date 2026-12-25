@@ -2008,11 +2008,10 @@ class TimelineStorage:
             raise RuntimeError(f"invalid speech order: {order_path.name}") from error
         else:
             saved = self._strict_order_ids(payload, order_path.name)
-        ordered = list(
-            dict.fromkeys(public_id for public_id in saved if public_id in inventory)
-        )
+        ordered = [public_id for public_id in saved if public_id in inventory]
+        ordered_ids = set(ordered)
         missing = sorted(
-            (path for public_id, path in inventory.items() if public_id not in ordered),
+            (path for public_id, path in inventory.items() if public_id not in ordered_ids),
             key=self.history_sort_key if history else self.queue_sort_key,
             reverse=history,
         )

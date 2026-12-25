@@ -37,6 +37,18 @@ def test_replay_reuses_only_matching_samples_and_evicts_by_bytes(monkeypatch):
     assert kokoro.create.call_count == 8
 
 
+def test_replay_follows_changes_to_the_windows_default_voice(monkeypatch):
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
+    synth = SpeechSynthesizer(Mock(), Path("models"))
+    synth.windows.generate = Mock(side_effect=[
+        (np.zeros(1, dtype=np.float32), 24000),
+        (np.ones(1, dtype=np.float32), 24000),
+    ])
+    options = dict(voice=speech_synthesizer.WINDOWS_VOICE, speed=1, lang="en-us")
+    assert synth.create("Hello", **options)[0].item() == 0
+    assert synth.create("Hello", **options)[0].item() == 1
+
+
 def test_replay_never_caches_failure_or_empty_audio():
     kokoro = Mock()
     kokoro.create.side_effect = [

@@ -26,6 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   IPC_CHANNELS,
+  adoptTimelineSnapshot,
   compatibleEngineIsRunning,
   engineProcessIsLive,
   isSpeechicleId,
@@ -665,7 +666,11 @@ function engineCanRecover(installed: boolean): boolean {
 
 let lastWindowStatus: RuntimeStatus | null = null;
 
-function updateDesktop(status: RuntimeStatus): void {
+function updateDesktop(incoming: RuntimeStatus): void {
+  // A stale poll after a control acknowledgement must not count as a sent update
+  const status = lastWindowStatus
+    ? adoptTimelineSnapshot(lastWindowStatus, incoming)
+    : incoming;
   refreshTrayMenu(status);
   if (!mainWindow || mainWindow.isDestroyed() || quitting) {
     return;

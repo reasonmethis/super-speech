@@ -681,9 +681,9 @@ def gap_from_name(name: str) -> float | None:
 
 
 _SENT_RE = re.compile(r"(?<=[.!?…])\s+")
-
-
-FIRST_PIECE_CHARS = 120  # first-piece target; one long sentence may exceed it
+_ABBREVIATION_RE = re.compile(
+    r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|cf|approx|etc|[a-z]\.[a-z]|[A-Z])|^\s*\d+)\.$"
+)
 
 
 class SpeechPiece(NamedTuple):
@@ -702,6 +702,9 @@ def split_text_pieces(text: str, target: int) -> list[SpeechPiece]:
     for separator in [*_SENT_RE.finditer(text), None]:
         boundary = separator.start() if separator is not None else len(text)
         raw = text[cursor:boundary]
+        # Keep names like "Dr. J. Smith" and numbered list markers with their text
+        if separator is not None and _ABBREVIATION_RE.search(raw):
+            continue
         leading = len(raw) - len(raw.lstrip())
         trailing = len(raw.rstrip())
         if trailing > leading:
@@ -715,8 +718,9 @@ def split_text_pieces(text: str, target: int) -> list[SpeechPiece]:
     pieces: list[SpeechPiece] = []
     current: list[SpeechPiece] = []
     current_length = 0
+    # Start with one sentence, then grow the budget as more audio is ready
+    cap = 0
     for sentence in sentences:
-        cap = min(FIRST_PIECE_CHARS, target) if not pieces else target
         joined_length = current_length + (1 if current else 0) + len(sentence.text)
         if current and joined_length > cap:
             pieces.append(
@@ -726,6 +730,7 @@ def split_text_pieces(text: str, target: int) -> list[SpeechPiece]:
                     current[-1].end,
                 )
             )
+            cap = min(target, cap + current_length)
             current = [sentence]
             current_length = len(sentence.text)
         else:
@@ -2333,7 +2338,6 @@ MutationEffect = Literal["queue_changed", "select", "clear"]
 def process_mutation_requests(
     buf: "queue.Queue[BufferedPiece]",
     st: State,
-    held_chunk_name: str | None = None,
 ) -> MutationEffect | None:
     """Apply claimable mutations in order and return their playback effect.
 
@@ -2479,8 +2483,6 @@ def process_mutation_requests(
                 result_id=result_id,
             ):
                 break
-    if effect in {"select", "clear"} and held_chunk_name is not None:
-        invalidate_claim(st, held_chunk_name)
     if effect is not None:
         st.synth_wake.set()
     return effect
@@ -2713,7 +2715,7 @@ def gap_wait(
             if consume_control(INTERRUPT):
                 reject_pending_requests("engine interrupted before command was applied", st)
                 return "interrupt"
-            mutation_effect = process_mutation_requests(buf, st, held_chunk_name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
                 return mutation_effect
             if mutation_effect == "queue_changed" and (
@@ -2893,7 +2895,10 @@ def play_one(
                 reject_pending_requests(
                     "engine interrupted before command was applied", st
                 )
-                return "interrupt" if stream is not None else "interrupt_while_held"
+                # A paused stream can output silence before the first speech sample
+                if stream is None or (kind == "speechicle" and playback.position == 0):
+                    return "interrupt_while_held"
+                return "interrupt"
             consume_continue(st)
             mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
@@ -2973,7 +2978,7 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
         # Play has already replaced the claims and Current. Restarting this very
         # Speechicle keeps its filename, so clearing by filename would undo that
         return True
-    # A Speechicle still waiting for quiet stays queued, so the next engine reads it
+    # Keep speech held for quiet or interrupted before its first sample in Queue
     keeps_file = outcome in {"clear", "fatal", "interrupt_while_held", "stop"}
     released = keeps_file or archive(path)
     with st.lock:
@@ -3133,7 +3138,7 @@ def run_engine_loop(
             ):
                 continue
 
-            mutation_effect = process_mutation_requests(buf, st, buffered.path.name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect is not None and (
                 mutation_effect != "queue_changed"
                 or buffered_piece_is_stale(
@@ -3156,14 +3161,13 @@ def run_engine_loop(
                 if outcome == "fatal":
                     log("engine stopping during the inter-chunk gap")
                     return
-                if outcome == "select":
-                    invalidate_claim(st, buffered.path.name)
-                    continue
                 if outcome == "stop":
                     invalidate_claim(st, buffered.path.name)
                     log("STOP (gap); exiting")
                     return
-                if outcome in {"clear", "queue_changed"}:
+                # The mutation retired the old claim under lock. A replay of
+                # the same file may already have a new claim by now.
+                if outcome in {"select", "clear", "queue_changed"}:
                     continue
                 if outcome == "skip":
                     finish_chunk_playback(buffered.path, "skip", True, st)

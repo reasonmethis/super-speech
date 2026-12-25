@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ARCHIVED_VOICE_IDS,
   ENGINE_STATUS_VERSION,
+  INITIAL_STATUS,
   PLAYBACK_COLLAPSED_STORAGE_KEY,
   VOICE_OPTIONS,
   adoptTimelineSnapshot,
@@ -862,6 +863,18 @@ test("an older recovery snapshot keeps the newer timeline but renders loading", 
     engine_pid: null,
     engine_running: false,
   });
+});
+
+test("a fresh window shows History while the engine loads its models", () => {
+  const loading = liveRuntime({
+    state: "loading",
+    engine_pid: 100,
+    history_count: 1,
+    history: [{ id: speechicleId(10), text: "Saved", voice: "af_heart" }],
+  });
+  const visible = adoptTimelineSnapshot(INITIAL_STATUS, loading);
+  assert.equal(visible.state, "loading");
+  assert.equal(timelineItems(visible)[0].text, "Saved");
 });
 
 test("a new engine Loading snapshot keeps rows until its ready snapshot arrives", () => {
