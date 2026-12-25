@@ -2105,7 +2105,7 @@ def test_fatal_selection_failure_dominates_skip_during_gap(
     state = engine.State()
     engine.SKIP.touch()
 
-    def fail_selection(_buf, failed_state, _held_chunk_name) -> None:
+    def fail_selection(_buf, failed_state) -> None:
         failed_state.stop.set()
 
     monkeypatch.setattr(engine, "process_mutation_requests", fail_selection)
