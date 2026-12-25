@@ -13,12 +13,13 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-import urllib.request
+from collections import OrderedDict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import numpy as np
+    import onnxruntime
     import ptts
     import sherpa_onnx
     from kokoro_onnx import Kokoro
@@ -58,6 +59,9 @@ PHONON_SHELF_HZ = 1500
 PHONON_SHELF_DB = 5
 PHONON_PEAK_LIMIT = 0.89  # Leave 1 dB of headroom for peaks between samples
 
+# About eleven minutes of speech
+RENDERED_AUDIO_BYTES = 64 * 1024 * 1024
+
 # The default voice from Control Panel's Text to Speech dialog, rendered by System.Speech
 WINDOWS_VOICE = "win_default"
 WINDOWS_VOICE_AVAILABLE = sys.platform == "win32"
@@ -91,6 +95,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {{
 
 def install_alba_model(destination: Path) -> None:
     """Install the pinned Piper bundle, including its phonemizer data and notices."""
+    # Every agent command loads this module, and only setup downloads
+    import urllib.request
+
     marker = destination / "archive.sha256"
     if marker.is_file() and marker.read_text() == ALBA_SHA256:
         return
@@ -165,9 +172,9 @@ class Chotu:
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
-        self.session = ort.InferenceSession(
+        self.session = CancellableSession(ort.InferenceSession(
             str(directory / CHOTU_MODEL), options, providers=["CPUExecutionProvider"]
-        )
+        ))
         self.vocab = json.loads((directory / "vocab.json").read_text("utf-8"))
         self.voice_paths = {
             f"chotu_{path.stem}": path
@@ -233,10 +240,70 @@ def _phonon_high_shelf(samples: NDArray[np.float32], rate: int) -> NDArray[np.fl
     return np.convolve(samples, kernel)[:len(samples)]
 
 
+class RenderingCancelled(Exception):
+    """Another thread ended this rendering because nobody waits for it any more."""
+
+
+class CancellableSession:
+    """An ONNX session whose current run another thread can end within milliseconds."""
+
+    def __init__(self, session: onnxruntime.InferenceSession) -> None:
+        self._session = session
+        self._run_options: onnxruntime.RunOptions | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
+
+    def run(self, output_names: list[str] | None, inputs: dict[str, Any]) -> list[Any]:
+        import onnxruntime as ort
+
+        options = ort.RunOptions()
+        self._run_options = options
+        try:
+            return self._session.run(output_names, inputs, options)
+        except Exception as error:
+            if options.terminate:
+                raise RenderingCancelled from error
+            raise
+        finally:
+            self._run_options = None
+
+    def cancel(self) -> None:
+        options = self._run_options
+        if options is not None:
+            options.terminate = True
+
+
+class RenderedAudio:
+    """Keep recently rendered pieces, so replaying and reordering need no new synthesis."""
+
+    def __init__(self, max_bytes: int = RENDERED_AUDIO_BYTES) -> None:
+        self.max_bytes = max_bytes
+        self._bytes = 0
+        self._pieces: OrderedDict[tuple[str, str], tuple[NDArray[np.float32], int]] = OrderedDict()
+
+    def get(self, voice: str, text: str) -> tuple[NDArray[np.float32], int] | None:
+        piece = self._pieces.get((voice, text))
+        if piece is not None:
+            self._pieces.move_to_end((voice, text))
+        return piece
+
+    def add(self, voice: str, text: str, audio: NDArray[np.float32], sample_rate: int) -> None:
+        previous = self._pieces.pop((voice, text), None)
+        if previous is not None:
+            self._bytes -= previous[0].nbytes
+        self._pieces[voice, text] = (audio, sample_rate)
+        self._bytes += audio.nbytes
+        while self._bytes > self.max_bytes:
+            _, (dropped, _) = self._pieces.popitem(last=False)
+            self._bytes -= dropped.nbytes
+
+
 class SpeechSynthesizer:
     """Keep model choice separate from splitting, buffering, and sample-accurate pause."""
 
     def __init__(self, kokoro: Kokoro, models: Path):
+        self.rendered = RenderedAudio()
         self.kokoro = kokoro
         self.models = models
         self.alba: sherpa_onnx.OfflineTts | None = None
@@ -244,7 +311,30 @@ class SpeechSynthesizer:
         self.chotu: Chotu | None = None
         self.windows = WindowsSpeech()
 
+    def cancel(self) -> None:
+        """End a Kokoro or Chotu rendering early; the other voices finish theirs."""
+        for session in (self.kokoro.sess, self.chotu and self.chotu.session):
+            if isinstance(session, CancellableSession):
+                session.cancel()
+
     def create(
+        self, text: str, *, voice: str, speed: float, lang: str
+    ) -> tuple[NDArray[np.float32], int]:
+        """Return the audio for one piece, rendering it only if it is not kept yet.
+
+        The engine always asks for the same speed and language.
+        """
+        if voice == WINDOWS_VOICE:
+            # The user can pick another Windows voice at any time
+            return self.render(text, voice=voice, speed=speed, lang=lang)
+        kept = self.rendered.get(voice, text)
+        if kept is not None:
+            return kept
+        audio, sample_rate = self.render(text, voice=voice, speed=speed, lang=lang)
+        self.rendered.add(voice, text, audio, sample_rate)
+        return audio, sample_rate
+
+    def render(
         self, text: str, *, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
         # Speech already stored with such a voice reaches here only when

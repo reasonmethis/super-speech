@@ -78,7 +78,7 @@ def test_phonon_limits_gain_across_the_whole_piece(monkeypatch):
     synthesizer.phonon.synth.return_value = quiet
     reference, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
     synthesizer.phonon.synth.return_value = quiet * 10
-    samples, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    samples, _ = synthesizer.create("Hello again", voice="phonon_default", speed=1, lang="en-us")
     np.testing.assert_allclose(samples, reference * (0.89 / np.abs(reference).max()), rtol=1e-6)
 
 
@@ -197,10 +197,11 @@ def test_chotu_uses_voice_accent_and_reuses_session(monkeypatch, voice, accent):
     kokoro = Mock()
     kokoro.tokenizer.phonemize.return_value = "həlˈoʊ"
     model = Mock()
+    model.return_value.generate.return_value = (np.zeros(4, dtype=np.float32), 24000)
     monkeypatch.setattr(speech_synthesizer, "Chotu", model)
     synth = SpeechSynthesizer(kokoro, Path("models"))
-    for _ in range(2):
-        synth.create("Hello", voice=voice, speed=1, lang="en-us")
+    for text in ("Hi", "Hello"):
+        synth.create(text, voice=voice, speed=1, lang="en-us")
     model.assert_called_once_with(Path("models/chotu"))
     kokoro.tokenizer.phonemize.assert_called_with("Hello", accent)
     model.return_value.generate.assert_called_with("həlˈoʊ", voice)
@@ -242,3 +243,33 @@ def test_chotu_staged_model_renders_speech():
     assert samples.ndim == 1 and samples.dtype == np.float32
     assert np.isfinite(samples).all()
     assert np.max(np.abs(samples)) > 0.01
+
+
+def test_a_piece_is_rendered_once_per_voice_until_newer_audio_replaces_it():
+    kokoro = Mock()
+    kokoro.create.side_effect = lambda text, **_options: (np.zeros(4, dtype=np.float32), 24000)
+    synthesizer = SpeechSynthesizer(kokoro, Path("models"))
+    synthesizer.rendered.max_bytes = 2 * 4 * 4  # two pieces of four samples
+
+    def renders(text: str, voice: str = "af_heart") -> bool:
+        before = kokoro.create.call_count
+        synthesizer.create(text, voice=voice, speed=1, lang="en-us")
+        return kokoro.create.call_count > before
+
+    assert renders("One")
+    assert not renders("One")
+    assert renders("One", "bm_fable")
+    assert not renders("One")
+    assert renders("Two")  # replaces the one used longest ago
+    assert not renders("One")
+    assert renders("One", "bm_fable")
+
+
+def test_windows_speech_is_rendered_every_time_because_its_voice_can_change(monkeypatch):
+    monkeypatch.setattr(speech_synthesizer, "UNAVAILABLE_VOICES", {})
+    synthesizer = SpeechSynthesizer(Mock(), Path("models"))
+    synthesizer.windows = Mock()
+    synthesizer.windows.generate.return_value = (np.zeros(4, dtype=np.float32), 22050)
+    for _ in range(2):
+        synthesizer.create("Hello", voice="win_default", speed=1, lang="en-us")
+    assert synthesizer.windows.generate.call_count == 2
