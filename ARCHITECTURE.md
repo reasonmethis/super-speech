@@ -195,11 +195,12 @@ and a short notification sound therefore stay without a chime.
 A wait lasts until speech starts or the queue empties, and it chimes at most
 once. Speech that joins the queue meanwhile, or takes over from a skipped row,
 does not chime. Another app that pauses for under a second is still the same
-wait. If it pauses for longer, speech starts, which ends the wait, so the next
-Speechicle may chime again. Later pieces of a Speechicle whose wait chimed stay
-quiet, but a wait that first begins between two pieces chimes. If another
-Speechicle speaks in between, as when Play on a History row interrupts, the
-interrupted one waits anew and may chime again.
+wait. If it pauses for longer and nothing else holds speech, speech starts,
+which ends the wait, so the next Speechicle may chime again. The Speechicle that
+speaks first after a chime stays quiet in its later pieces, even if Play started
+it past the wait. Otherwise a wait that begins between two pieces chimes. If
+another Speechicle speaks in between, as when Play on a History row interrupts,
+the interrupted one waits anew and may chime again.
 
 The chime never starts while the user dictates, as marked by `dictating.alive`
 (see below), or while speech is paused. If another app still plays once that
