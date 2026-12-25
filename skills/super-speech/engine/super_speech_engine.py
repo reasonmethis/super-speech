@@ -3249,7 +3249,6 @@ def serve() -> None:
             waiting_chime = WaitingChime(
                 ChimePlayer(silent=SILENT, log=log),
                 enabled=lambda: not WAITING_CHIME_OFF.exists(),
-                microphone_recording=other_audio.recording,
                 log=log,
             )
         STORAGE_READY.unlink(missing_ok=True)

@@ -199,12 +199,12 @@ wait. If it pauses for longer, speech starts, which ends the wait, so the next
 Speechicle may chime again. Later pieces of a Speechicle whose wait chimed stay
 quiet, but a wait that first begins between two pieces chimes.
 
-The chime never starts while the user dictates, while any app records from an
-active recording device, or while speech is paused. If another app still plays
-half a second after that ends, the chime sounds then. The half second keeps it
-from sounding after a call, where recording and the other voice end together. Dictation or Pause that begins during the
-chime cuts it off, and so does speech. An unreadable microphone state counts as
-recording.
+The chime never starts while the user dictates, as marked by `dictating.alive`
+(see below), or while speech is paused. If another app still plays once that
+ends, the chime sounds then. Dictation or Pause that begins during the chime
+cuts it off, and so does speech. An open microphone alone does not silence the
+chime, because apps that listen for a spoken name keep one open all day. In a
+call, the other person's voice holds speech back and chimes once, like a film.
 
 The engine makes the notes itself at a fixed level, separate from the voice's,
 and plays them from its own process, so the sound meters skip them as they skip
@@ -411,7 +411,7 @@ checked status and sends commands through Electron main.
 - `skills/super-speech/engine/microphone_mute.py` mutes Windows microphones
   while speech is audible and restores them after a recent engine crash
 - `skills/super-speech/engine/other_audio.py` notices when other apps make
-  sound, so speech can wait for quiet, and when they record
+  sound, so speech can wait for quiet
 - `skills/super-speech/engine/windows_audio.py` calls the Windows Core Audio
   API for the microphone and other-app sound modules
 - `app/electron/main.ts` owns the window, tray, engine supervision, installer

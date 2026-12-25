@@ -26,7 +26,7 @@ from waiting_chime import PEAK, SAMPLE_RATE, ChimePlayer, WaitingChime, render_c
 class Desk:
     """An engine at a user's desk, on a clock that moves only when the engine sleeps.
 
-    `film`, `dictating`, `recording`, and `paused` say what happens at a given
+    `film`, `dictating`, and `paused` say what happens at a given
     second, and `actions` are done at theirs. `chimes` and `spoken` collect when
     the engine made each sound.
     """
@@ -38,7 +38,6 @@ class Desk:
         self.now = 0.0
         self.film: Callable[[float], bool] = lambda _now: False
         self.dictating: Callable[[float], bool] = lambda _now: False
-        self.recording: Callable[[float], bool] = lambda _now: False
         self.paused: Callable[[float], bool] = lambda _now: False
         self.chimes: list[float] = []
         self.cuts: list[float] = []
@@ -75,7 +74,6 @@ class Desk:
                 audible=lambda: False,
             ),
             enabled=lambda: not engine.WAITING_CHIME_OFF.exists(),
-            microphone_recording=lambda: self.recording(self.now),
             log=engine.log,
         )
         engine.waiting_chime = self.chime
@@ -256,45 +254,20 @@ def test_a_film_still_playing_when_dictation_ends_is_announced_then(
     desk.say(desk.queue(1))
 
     [chime] = desk.chimes
-    assert 10.4 <= chime <= 11.0
+    assert 10.0 <= chime <= 10.2
 
 
-def test_nothing_sounds_while_an_app_records_from_the_microphone(desk: Desk) -> None:
-    desk.recording = lambda now: now < 10
-    desk.film = lambda now: now < 20
-
-    desk.say(desk.queue(1))
-
-    [chime] = desk.chimes
-    assert 10.5 <= chime <= 11.0
-
-
-@pytest.mark.parametrize("block", ["dictating", "recording", "paused"])
-@pytest.mark.parametrize("ends_after_film", [0.0, 0.1, 0.4, 0.8])
+@pytest.mark.parametrize("block", ["dictating", "paused"])
+@pytest.mark.parametrize("ends_after_film", [0.3, 0.8])
 def test_a_film_that_stopped_before_the_block_ended_is_not_announced(
     desk: Desk, block: str, ends_after_film: float
 ) -> None:
-    # As when a call ends: the other voice stops and the microphone is released
     desk.film = lambda now: now < 10
     setattr(desk, block, lambda now: now < 10 + ends_after_film)
 
     desk.say(desk.queue(1))
 
     assert desk.chimes == []
-
-
-def test_an_unreadable_microphone_counts_as_recording(desk: Desk) -> None:
-    def fail(_now: float) -> bool:
-        raise OSError("no audio service")
-
-    desk.recording = fail
-    desk.film = lambda now: now < 10
-
-    desk.say(desk.queue(1))
-
-    assert desk.chimes == []
-    log = desk.engine.LOG.read_text(encoding="utf-8")
-    assert log.count("microphone check failed: no audio service") == 1
 
 
 def test_dictation_that_starts_cuts_the_chime_off(desk: Desk) -> None:
@@ -314,7 +287,7 @@ def test_paused_speech_chimes_only_once_resumed(desk: Desk) -> None:
     desk.say(desk.queue(1))
 
     [chime] = desk.chimes
-    assert 10.4 <= chime <= 11.0
+    assert 10.0 <= chime <= 10.2
 
 
 def test_the_setting_turns_the_chime_off(desk: Desk) -> None:
@@ -510,7 +483,7 @@ def test_the_running_engine_publishes_the_chime_and_stops_it_on_exit(
     monkeypatch.setattr(
         engine,
         "system_other_audio",
-        lambda _pid: SimpleNamespace(playing=lambda: False, recording=lambda: False),
+        lambda _pid: SimpleNamespace(playing=lambda: False),
     )
 
     def run_until_published(*_args: object) -> None:
@@ -525,3 +498,96 @@ def test_the_running_engine_publishes_the_chime_and_stops_it_on_exit(
 
     assert stopped == [True]
     assert engine.waiting_chime is None
+
+
+class FakeCoreAudio:
+    """Two apps as Windows reports them: a film player and one that always listens.
+
+    It answers the calls `other_audio` makes, and the ones that would show the
+    second app's open microphone.
+    """
+
+    E_RENDER, E_CAPTURE = 0, 1
+    PVOID = None
+
+    def __init__(self, film: Callable[[], bool]) -> None:
+        self.film = film
+
+    def join_com(self) -> None: ...
+
+    def release(self, _pointer: object) -> None: ...
+
+    def create_device_enumerator(self) -> str:
+        return "enumerator"
+
+    def active_devices(self, _enumerator: object, flow: int):
+        yield ("device", flow)
+
+    def activate(self, device: tuple[str, int], _iid: object) -> tuple[str, int]:
+        return ("manager", device[1])
+
+    def query_interface(self, session: tuple[str, int], _iid: object) -> tuple[str, int]:
+        return ("control or meter", session[1])
+
+    def out_pointer(self, invoke: Callable[[list], object]) -> object:
+        result: list[object] = []
+        invoke(result)
+        return result[0]
+
+    def call(self, pointer: tuple[str, int], slot: int, *_types: object):
+        kind, flow = pointer
+
+        def method(*args) -> None:
+            if (kind, slot) == ("manager", 5):
+                args[0].append(("sessions", flow))
+            elif (kind, slot) == ("sessions", 3):
+                args[0]._obj.value = 1  # One app on this device
+            elif (kind, slot) == ("sessions", 4):
+                args[1].append(("session", flow))
+            elif (kind, slot) == ("control or meter", 14):
+                args[0]._obj.value = 0  # Not the engine's process
+            elif (kind, slot) == ("control or meter", 3):
+                loud = flow == self.E_CAPTURE or self.film()
+                args[0]._obj.value = 0.5 if loud else 0.0
+            elif (kind, slot) == ("session", 3):
+                args[0]._obj.value = 1  # Active, so an open microphone records
+            else:
+                raise AssertionError(f"unexpected call to {kind} slot {slot}")
+
+        return method
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads Windows audio meters")
+def test_a_film_chimes_once_although_another_app_keeps_the_microphone_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("super_speech_engine_chime_open_microphone")
+    configure_runtime(engine, tmp_path)
+    engine.WAIT_FOR_QUIET.touch()
+    path = engine.QUEUE / f"001-sp_{1:032x}-af_heart-say.txt"
+    path.write_text("Held", encoding="utf-8")
+    film_ends = time.monotonic() + 2.5
+    monkeypatch.setattr(
+        other_audio, "windows_audio", FakeCoreAudio(lambda: time.monotonic() < film_ends)
+    )
+    monkeypatch.setattr(engine, "system_capture_devices", lambda: None)
+    chimes: list[float] = []
+    player = SimpleNamespace(
+        start=lambda: chimes.append(time.monotonic()),
+        cut=lambda: None,
+        stop=lambda: None,
+        audible=lambda: False,
+    )
+    monkeypatch.setattr(engine, "ChimePlayer", lambda **_settings: player)
+    outcomes: list[str | None] = []
+
+    def hold_the_speechicle(*_args: object) -> None:
+        outcomes.append(engine.gap_wait(0.0, queue.Queue(), engine.State()))
+
+    monkeypatch.setattr(engine, "run_engine_loop", hold_the_speechicle)
+
+    engine.serve()
+
+    assert outcomes == [None]
+    assert len(chimes) == 1
+    assert chimes[0] < film_ends

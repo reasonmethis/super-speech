@@ -26,11 +26,6 @@ FADE_OUT_S = 0.12
 # A device that takes no audio must not keep the chime counted as audible, which
 # would keep microphones muted
 PLAY_LIMIT_S = 2.0
-# One look at the microphones costs a few ms, and the wait loop runs 50 times a second
-MICROPHONE_CHECK_S = 0.25
-# A call ends for the microphone and for the other person's voice at about the same
-# time. Waiting this long shows whether sound goes on that is worth a chime.
-SETTLE_S = 0.5
 
 
 class Partial(NamedTuple):
@@ -172,43 +167,25 @@ class WaitingChime:
         player: Player,
         *,
         enabled: Callable[[], bool],
-        microphone_recording: Callable[[], bool],
         log: Callable[[str], None],
     ) -> None:
         self._player = player
         self._enabled = enabled
-        self._microphone_recording = microphone_recording
         self._log = log
         self._wait_sounded = False
         # The Speechicle that ended the last wait that sounded
         self._sounded_name: str | None = None
-        self._next_microphone_check = -float("inf")
-        # Since when nothing but the other app's sound holds speech, or None if unsure
-        self._clear_since: float | None = -float("inf")
-        self._check_failed = False
 
     def held(self, name: str | None) -> None:
         """Sound unless this wait already did; only another app's sound holds `name`."""
         if self._wait_sounded or name == self._sounded_name or not self._enabled():
-            return
-        now = time.monotonic()
-        if now < self._next_microphone_check:
-            return
-        self._next_microphone_check = now + MICROPHONE_CHECK_S
-        if self._recording():
-            self._clear_since = None
-            return
-        if self._clear_since is None:
-            self._clear_since = now
-        if now - self._clear_since < SETTLE_S:
             return
         self._wait_sounded = True
         self._log(f"waiting chime for {name}")
         self._player.start()
 
     def hush(self) -> None:
-        """Stay silent for dictation or Pause, cutting off a chime that sounds."""
-        self._clear_since = None
+        """Cut off a chime that is still sounding, for dictation or Pause."""
         self._player.cut()
 
     def stop(self) -> None:
@@ -226,15 +203,3 @@ class WaitingChime:
 
     def audible(self) -> bool:
         return self._player.audible()
-
-    def _recording(self) -> bool:
-        try:
-            recording = self._microphone_recording()
-        except OSError as error:
-            # Unknown counts as recording: a missed chime is better than a recorded one
-            if not self._check_failed:
-                self._log(f"microphone check failed: {error}")
-            self._check_failed = True
-            return True
-        self._check_failed = False
-        return recording

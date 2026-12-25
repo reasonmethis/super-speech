@@ -105,22 +105,3 @@ def test_windows_meters_can_be_read_without_counting_this_process() -> None:
     meter = other_audio.system_other_audio(os.getpid())
     assert meter is not None
     assert isinstance(meter.playing(), bool)
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="reads Windows audio sessions")
-def test_recording_is_read_from_microphones(monkeypatch: pytest.MonkeyPatch) -> None:
-    import windows_audio
-
-    flows: list[int] = []
-    active_devices = windows_audio.active_devices
-
-    def spy(enumerator: int, flow: int):
-        flows.append(flow)
-        return active_devices(enumerator, flow)
-
-    monkeypatch.setattr(windows_audio, "active_devices", spy)
-    audio = other_audio.system_other_audio(os.getpid())
-    assert audio is not None
-
-    assert isinstance(audio.recording(), bool)
-    assert flows == [windows_audio.E_CAPTURE]
