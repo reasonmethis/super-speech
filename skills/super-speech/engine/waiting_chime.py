@@ -173,7 +173,7 @@ class WaitingChime:
         self._enabled = enabled
         self._log = log
         self._wait_sounded = False
-        # The Speechicle that ended the last wait that sounded
+        # The Speechicle that ended a wait that sounded, until another one speaks
         self._sounded_name: str | None = None
 
     def held(self, name: str | None) -> None:
@@ -194,10 +194,13 @@ class WaitingChime:
     def speech_starting(self, name: str) -> None:
         self._player.stop()
         if self._wait_sounded:
-            self._wait_sounded = False
             self._sounded_name = name
+        elif name != self._sounded_name:
+            self._sounded_name = None
+        self._wait_sounded = False
 
     def queue_emptied(self) -> None:
+        self._player.cut()
         self._wait_sounded = False
         self._sounded_name = None
 

@@ -197,14 +197,17 @@ once. Speech that joins the queue meanwhile, or takes over from a skipped row,
 does not chime. Another app that pauses for under a second is still the same
 wait. If it pauses for longer, speech starts, which ends the wait, so the next
 Speechicle may chime again. Later pieces of a Speechicle whose wait chimed stay
-quiet, but a wait that first begins between two pieces chimes.
+quiet, but a wait that first begins between two pieces chimes. If another
+Speechicle speaks in between, as when Play on a History row interrupts, the
+interrupted one waits anew and may chime again.
 
 The chime never starts while the user dictates, as marked by `dictating.alive`
 (see below), or while speech is paused. If another app still plays once that
 ends, the chime sounds then. Dictation or Pause that begins during the chime
-cuts it off, and so does speech. An open microphone alone does not silence the
-chime, because apps that listen for a spoken name keep one open all day. In a
-call, the other person's voice holds speech back and chimes once, like a film.
+cuts it off, and so does speech or a Queue that empties. An open microphone
+alone does not silence the chime, because apps that listen for a spoken name
+keep one open all day. In a call, the other person's voice holds speech back and
+chimes once, like a film.
 
 The engine makes the notes itself at a fixed level, separate from the voice's,
 and plays them from its own process, so the sound meters skip them as they skip
