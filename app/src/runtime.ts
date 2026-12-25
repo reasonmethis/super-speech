@@ -312,6 +312,14 @@ export function isWaitingForQuiet(status: EngineStatus): boolean {
   return status.state === "playing" && status.waiting_for_quiet === true;
 }
 
+/** Why Current is silent although the user has not paused it, if it is */
+export function silentCurrentLabel(status: EngineStatus): string | null {
+  if (isWaitingForQuiet(status)) {
+    return "Waiting for quiet";
+  }
+  return status.state === "playing" && status.current?.piece === 0 ? "Preparing" : null;
+}
+
 export function timelineRowActions(kind: TimelineItemKind, status: EngineStatus) {
   const held = kind === "current" && isWaitingForQuiet(status);
   return {

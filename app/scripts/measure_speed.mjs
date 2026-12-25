@@ -211,9 +211,7 @@ try {
         page,
         (row) => document.querySelector(`[data-item-id="${row}"] .speechicle-content`)
           .dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
-        (row) => document.querySelector(`[data-item-id="${row}"]`)?.matches(".is-current") &&
-          document.querySelector(`[data-item-id="${row}"] .speechicle-status`)
-            .textContent === "Speaking",
+        (row) => document.querySelector(`[data-item-id="${row}"]`)?.matches(".is-current"),
         target,
       );
       record(`${name}: sound starts`, await soundStartedAt(target, clicked) - clicked);

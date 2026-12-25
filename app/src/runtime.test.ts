@@ -15,6 +15,7 @@ import {
   engineProcessIsLive,
   isSpeechicleId,
   isWaitingForQuiet,
+  silentCurrentLabel,
   moveSpeechicleItemBefore,
   mutationResultMatchesRequest,
   ownedEngineRestartReason,
@@ -127,6 +128,19 @@ test("Current offers Play and Delete while it waits for quiet", () => {
   assert.equal(timelineRowActions("current", { ...held, state: "paused" }).play, false);
 });
 
+test("Current is called Preparing until its first piece plays", () => {
+  const preparing = runtimeStatusFromEngine(
+    parseEngineStatus({ ...status, state: "playing", current: { ...currentItem(1), piece: 0 } }),
+    { state: "playing", updated_at: 1, engine_pid: 41, engine_running: true, installed: true },
+  );
+  assert.equal(silentCurrentLabel(preparing), "Preparing");
+  assert.equal(silentCurrentLabel({ ...preparing, state: "paused" }), null);
+  assert.equal(
+    silentCurrentLabel({ ...preparing, current: { ...preparing.current!, piece: 1 } }),
+    null,
+  );
+});
+
 test("the window learns from the engine status that Current waits for quiet", () => {
   const written = {
     ...status,
@@ -146,6 +160,7 @@ test("the window learns from the engine status that Current waits for quiet", ()
 
   assert.deepEqual(shown, { ...written, ...process });
   assert.equal(isWaitingForQuiet(shown), true);
+  assert.equal(silentCurrentLabel(shown), "Waiting for quiet");
   const speaking = { ...written, waiting_for_quiet: undefined };
   assert.equal(
     isWaitingForQuiet(runtimeStatusFromEngine(parseEngineStatus(speaking), process)),

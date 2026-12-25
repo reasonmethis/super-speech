@@ -10,6 +10,7 @@ import {
   currentPieceSegments,
   defaultComposerVoice,
   isWaitingForQuiet,
+  silentCurrentLabel,
   moveSpeechicleItemBefore,
   parsePlaybackCollapsed,
   playbackCollapsedMeta,
@@ -440,10 +441,7 @@ function timelineAction(
     setup_required: "Setup needed",
     stopped: "Stopped",
   };
-  if (isWaitingForQuiet(currentStatus)) {
-    return "Waiting for quiet";
-  }
-  return labels[currentStatus.state] ?? "";
+  return silentCurrentLabel(currentStatus) ?? labels[currentStatus.state] ?? "";
 }
 
 function visibleTimelineItems(status = currentStatus): TimelineItem[] {
@@ -690,9 +688,7 @@ function render(status: RuntimeStatus): void {
 
   statusDot.className = `status-dot state-${presentation.state}`;
   const statusText = commandStatus.textContent || (
-    presentation.state === "playing" && isWaitingForQuiet(displayedStatus)
-      ? "Waiting for quiet"
-      : copy.label
+    (presentation.state === "playing" && silentCurrentLabel(displayedStatus)) || copy.label
   );
   statusLabel.textContent = statusText;
   if (statusLive.textContent !== statusText) {
@@ -1733,7 +1729,7 @@ function updateTimelineDividers(items: TimelineItem[], historyTotal: number): vo
       stopped: "Stopped",
       idle: "Idle",
     } satisfies Record<RuntimeStatus["state"], string>)[currentStatus.state];
-  const currentLabel = isWaitingForQuiet(currentStatus) ? "Waiting for quiet" : stateLabel;
+  const currentLabel = silentCurrentLabel(currentStatus) ?? stateLabel;
   const labels: Record<TimelineSection, [string, string]> = {
     waiting: ["Waiting", waitingCount.toLocaleString()],
     current: ["Current", currentLabel],

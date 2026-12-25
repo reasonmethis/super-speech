@@ -479,6 +479,8 @@ checked status and sends commands through Electron main.
 - `tests/test_engine_lifecycle.py` covers commands, status, startup, and controls
 - `tests/test_engine_playback.py` covers selection, synthesis, and playback
 - `tests/test_engine_timeline.py` covers engine-level mutations and recovery
+- `tests/test_engine_responsiveness.py` covers acting on signals and loading the
+  voice model while commands are answered
 - `tests/test_waiting_chime.py` covers when the chime sounds, on a test clock
 - `app/src/*.test.ts` covers desktop status and drag logic without audio
 - `app/scripts/smoke_*.mjs` covers real Electron behavior with silent audio

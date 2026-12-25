@@ -3217,6 +3217,7 @@ def run_engine_loop(
                     continue
                 if outcome == "skip":
                     finish_chunk_playback(buffered.path, "skip", True, st)
+                    publish_status(st, force=True)
                     continue
             if st.stop.is_set():
                 log("engine stopping before another chunk starts")
