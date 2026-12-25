@@ -126,6 +126,9 @@ def test_speech_starts_with_a_short_piece_that_leaves_time_for_the_next() -> Non
     assert lengths(first, similar)[0] == len(first)
     assert lengths("Done.", similar) == [len(f"Done. {similar}")]
 
+    abbreviated = "I read the whole report with Dr. Smith, e.g. the part by J. Doe, yesterday."
+    assert lengths(abbreviated, similar)[0] == len(abbreviated)
+
     pieces = lengths(*[similar] * 20)
     assert max(pieces) <= 250
     for index, length in enumerate(pieces[1:], start=1):

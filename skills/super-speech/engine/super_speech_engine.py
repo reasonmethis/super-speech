@@ -47,7 +47,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -684,7 +684,16 @@ def gap_from_name(name: str) -> float | None:
     return gap_ms / 1000.0 if gap_ms is not None else None
 
 
-_SENT_RE = re.compile(r"(?<=[.!?…])\s+")
+# A period after one of these, or after a single letter or digit, does not end a sentence
+_ABBREVIATIONS = (
+    "Dr", "Mr", "Mrs", "Ms", "Prof", "St", "Jr", "Sr", "vs", "etc", "e.g", "i.e", "cf", "approx",
+)
+_SENT_RE = re.compile(
+    r"(?<=[.!?…])(?<!\b\w\.)"
+    + "".join(rf"(?<!\b{re.escape(word)}\.)" for word in _ABBREVIATIONS)
+    + r"\s+",
+    re.IGNORECASE,
+)
 
 
 FIRST_PIECE_CHARS = 120  # first-piece target; one long sentence may exceed it
@@ -1665,6 +1674,8 @@ class State:
         # Filename to generation for work being synthesized, buffered, or played
         self.claims: dict[str, int] = {}
         self.next_claim_generation = 0
+        # The worker moved a row by itself, so the next status must not wait
+        self.status_due = False
         # Filename and claim generation of the piece being synthesized
         self.rendering: tuple[str, int] | None = None
         self.cancel_rendering: Callable[[], None] = lambda: None
@@ -1963,15 +1974,18 @@ def publish_status(
     global _last_status_write_monotonic, _last_status_updated_at, _last_status_settings
     global _status_failure_started
     monotonic_now = time.monotonic()
-    # Everything else that changes is published with `force`, except the elapsed time
+    # Every other change is published with `force` or `status_due`, except the elapsed time
     interval = 0.25 if playback is not None else IDLE_STATUS_S
     settings = (history_limit, playback_control.user_paused())
     if (
         not force
+        and not st.status_due
         and settings == _last_status_settings
         and monotonic_now - _last_status_write_monotonic < interval
     ):
         return None
+    # Cleared before the rows are read, so a row the worker moves from now on counts again
+    st.status_due = False
     updated_at = max(
         time.time(),
         math.nextafter(_last_status_updated_at, math.inf),
@@ -2602,6 +2616,8 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
             log(f"empty {nxt.name}, archiving")
             if archive(nxt):
                 release_preplay_chunk(st, nxt.name, generation)
+                st.status_due = True
+                player_wake.set()
             else:
                 st.stop.set()
             continue
@@ -2637,6 +2653,8 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
                             break
                         if archive_failed(nxt):
                             release_preplay_chunk(st, nxt.name, generation)
+                            st.status_due = True
+                            player_wake.set()
                         else:
                             st.stop.set()
                     break
@@ -2937,6 +2955,7 @@ def play_one(
             if stream.active:
                 stream.abort()
             stream.close()
+            _prev_audio_end = time.time()
         playback_control.detach(playback)
         if st.waiting_for_quiet:
             st.waiting_for_quiet = False
@@ -2947,7 +2966,6 @@ def play_one(
 
     wall = time.time() - t0
     dur = len(audio) / float(sr)
-    _prev_audio_end = time.time()
     lag = wall - playback.paused_seconds - dur
     log(
         f"played {path.name} wall={wall:.1f}s audio={dur:.1f}s"
@@ -3003,6 +3021,28 @@ def settle_stale_mutation_claims(st: State) -> None:
         )
 
 
+def _with_other_voices(kokoro_voices: Iterable[str]) -> set[str]:
+    """Add the voices of the other models, without those this machine cannot render."""
+    return (
+        {*kokoro_voices, ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
+        - UNAVAILABLE_VOICES.keys()
+    )
+
+
+def list_voices_before_loading() -> None:
+    """Read Kokoro's voice names, so commands can check a voice while the model loads."""
+    global AVAILABLE_VOICES
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(VOICES_PATH) as voices:
+            AVAILABLE_VOICES = _with_other_voices(
+                name.removesuffix(".npy") for name in voices.namelist()
+            )
+    except (OSError, zipfile.BadZipFile) as error:
+        log(f"could not list voices before loading the model: {error}")
+
+
 def load_synthesizer() -> SpeechSynthesizer:
     """Load Kokoro and list the voices this engine can speak with."""
     log("loading kokoro model...")
@@ -3025,9 +3065,7 @@ def load_synthesizer() -> SpeechSynthesizer:
         kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
     global AVAILABLE_VOICES
     try:
-        AVAILABLE_VOICES = (
-            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
-        ) - UNAVAILABLE_VOICES.keys()
+        AVAILABLE_VOICES = _with_other_voices(kokoro.get_voices())
     except Exception as e:
         log(f"could not enumerate voices: {e}; voice validation disabled")
         AVAILABLE_VOICES = set()
@@ -3071,6 +3109,7 @@ def run_engine_loop(
         sys.stderr.write(f"missing kokoro files at {MODEL_DIR}\n")
         sys.exit(1)
 
+    list_voices_before_loading()
     # The player answers commands while the voice model, by far the slowest part of
     # startup, loads in the worker
     buf: "queue.Queue[BufferedPiece]" = queue.Queue(maxsize=BUFFER_MAX)

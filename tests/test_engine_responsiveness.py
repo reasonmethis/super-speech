@@ -7,6 +7,7 @@ import queue
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,7 +51,8 @@ class RunningEngine:
         self.error: Exception | None = None
         configure_runtime(engine, tmp_path)
         engine.MODEL_PATH = engine.VOICES_PATH = tmp_path / "model"
-        engine.MODEL_PATH.touch()
+        with zipfile.ZipFile(engine.MODEL_PATH, "w") as voices:
+            voices.writestr("af_heart.npy", b"")
         engine.POLL_INTERVAL = SLOW_POLL_S
         monkeypatch.setitem(
             sys.modules,
@@ -110,6 +112,13 @@ def test_commands_are_answered_while_the_voice_model_loads(
         )
 
         assert result["outcome"] == "committed"
+
+        row = history_row(engine, 2)
+        unknown_voice = request_mutation(
+            engine, "play", id=speechicle_id(engine, row), voice="af_unknown"
+        )
+        result = engine.wait_for_mutation_result(unknown_voice, timeout=10)
+        assert result["outcome"] == "rejected"
         assert not running.model_may_load.is_set()
 
 
