@@ -1042,13 +1042,7 @@ function applyDragVisualOrder(kind: DraggableKind, visualOrder: readonly string[
     return;
   }
   const visualTops = new Map(rows.map((row) => [row, row.getBoundingClientRect().top]));
-  for (const row of rows) {
-    for (const animation of row.getAnimations()) {
-      if (animation.id === "queue-reorder") {
-        animation.cancel();
-      }
-    }
-  }
+  rows.forEach(cancelReorderAnimation);
   const rowsById = new Map(rows.map((row) => [row.dataset.itemId ?? "", row]));
   const anchor = kind === "waiting"
     ? speechicleList.querySelector<HTMLElement>(
@@ -1082,6 +1076,14 @@ function applyDragVisualOrder(kind: DraggableKind, visualOrder: readonly string[
       { duration: QUEUE_REORDER_ANIMATION_MS, easing: "ease-out" },
     );
     animation.id = "queue-reorder";
+  }
+}
+
+function cancelReorderAnimation(row: HTMLElement): void {
+  for (const animation of row.getAnimations()) {
+    if (animation.id === "queue-reorder") {
+      animation.cancel();
+    }
   }
 }
 
@@ -1735,7 +1737,14 @@ function renderTimeline(items: TimelineItem[], historyTotal: number): void {
     revealCurrentItem();
     return;
   }
-  cancelTimelinePointerDrag();
+  if (timelinePointerDrag) {
+    // The incoming snapshot supplies the order. Animating back to the old
+    // order would move reused handles under the pointer after the refresh.
+    const { pointerId } = timelinePointerDrag.state;
+    timelinePointerDrag = null;
+    releaseQueuePointer(pointerId);
+    speechicleList.querySelectorAll<HTMLElement>(".speechicle-item").forEach(cancelReorderAnimation);
+  }
   if (openMenu && "itemId" in openMenu) {
     setOpenMenu(null);
   }
