@@ -182,6 +182,8 @@ try {
   // An agent speaks before the voice model has loaded
   const early = await speak("The app has just opened.");
   record("open app: first speech starts", await soundStartedAt(early, launched, true) - launched);
+  // Let it finish, because older engines log the silence before a speech only after that
+  await until(() => status()?.state === "idle", "The first speech did not finish");
   await settle(page);
 
   for (let round = 0; round < rounds; round += 1) {

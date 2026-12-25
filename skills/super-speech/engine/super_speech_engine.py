@@ -47,7 +47,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+import traceback
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -205,7 +206,7 @@ PHONON_ARTIFACTS = {
 }
 
 DEFAULT_VOICE = "af_bella"
-AVAILABLE_VOICES: set[str] = set()  # populated in main() once kokoro loads
+AVAILABLE_VOICES: set[str] = set()  # populated by list_voices() when the engine starts
 POLL_INTERVAL = 0.2   # idle poll cadence
 FILE_POLL_S = 0.01    # how often to look for a file another thread or process writes
 IDLE_STATUS_S = 1.0   # how often to publish a status that only says the engine lives
@@ -684,15 +685,14 @@ def gap_from_name(name: str) -> float | None:
     return gap_ms / 1000.0 if gap_ms is not None else None
 
 
-# A period after one of these, or after a single letter or digit, does not end a sentence
-_ABBREVIATIONS = (
-    "Dr", "Mr", "Mrs", "Ms", "Prof", "St", "Jr", "Sr", "vs", "etc", "e.g", "i.e", "cf", "approx",
-)
+_ABBREVIATIONS = ("Dr", "Mr", "Mrs", "Ms", "Prof", "St", "vs", "e.g", "i.e", "cf", "approx")
 _SENT_RE = re.compile(
-    r"(?<=[.!?…])(?<!\b\w\.)"
+    # A sentence ends at its punctuation when the line ends there too
+    r"(?<=[.!?…])(?:\s*\n\s*|"
+    # On one line, the period of an abbreviation, an initial or a list number does not end it
     + "".join(rf"(?<!\b{re.escape(word)}\.)" for word in _ABBREVIATIONS)
-    + r"\s+",
-    re.IGNORECASE,
+    + r"(?<!\b[A-Z]\.)(?<!^\d\.)(?<!\n\d\.)(?<![.!?…:]\s\d\.)"
+    + r"\s+)"
 )
 
 
@@ -1683,7 +1683,6 @@ class State:
         self.current_projection: CurrentProjection | None = None
         self.read_failures: dict[str, float] = {}
         self.stop = threading.Event()    # tell the worker to exit
-        self.worker_error: Exception | None = None  # why nothing can be synthesized
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
         self.waiting_for_quiet = False   # Current is held for dictation or other apps
         self.timeline_revision = timeline_revision
@@ -3021,30 +3020,24 @@ def settle_stale_mutation_claims(st: State) -> None:
         )
 
 
-def _with_other_voices(kokoro_voices: Iterable[str]) -> set[str]:
-    """Add the voices of the other models, without those this machine cannot render."""
-    return (
-        {*kokoro_voices, ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
-        - UNAVAILABLE_VOICES.keys()
-    )
-
-
-def list_voices_before_loading() -> None:
-    """Read Kokoro's voice names, so commands can check a voice while the model loads."""
+def list_voices() -> None:
+    """Find the voices this engine can speak with, without loading a model."""
     global AVAILABLE_VOICES
     import zipfile
 
     try:
         with zipfile.ZipFile(VOICES_PATH) as voices:
-            AVAILABLE_VOICES = _with_other_voices(
-                name.removesuffix(".npy") for name in voices.namelist()
-            )
+            kokoro_voices = {name.removesuffix(".npy") for name in voices.namelist()}
     except (OSError, zipfile.BadZipFile) as error:
-        log(f"could not list voices before loading the model: {error}")
+        log(f"could not list voices: {error}; voice validation disabled")
+        return
+    AVAILABLE_VOICES = (
+        kokoro_voices | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
+    ) - UNAVAILABLE_VOICES.keys()
 
 
 def load_synthesizer() -> SpeechSynthesizer:
-    """Load Kokoro and list the voices this engine can speak with."""
+    """Load Kokoro, the model behind most voices."""
     log("loading kokoro model...")
     from kokoro_onnx import Kokoro
     # Cap ONNX below the detected CPU count; audio runs concurrently
@@ -3063,12 +3056,6 @@ def load_synthesizer() -> SpeechSynthesizer:
     except Exception as e:
         log(f"capped session failed ({e}); using default Kokoro init")
         kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
-    global AVAILABLE_VOICES
-    try:
-        AVAILABLE_VOICES = _with_other_voices(kokoro.get_voices())
-    except Exception as e:
-        log(f"could not enumerate voices: {e}; voice validation disabled")
-        AVAILABLE_VOICES = set()
     log(
         f"kokoro loaded; {len(AVAILABLE_VOICES)} voices available; buffered drainer "
         f"(buffer<={BUFFER_MAX}, gap={CHUNK_GAP_S}s, split={SPLIT_CHARS}c"
@@ -3087,10 +3074,9 @@ def _load_and_synthesize(buf: "queue.Queue[BufferedPiece]", st: State) -> None:
             warmup(synthesizer)
         consume(WARMUP)
         synth_worker(synthesizer, buf, st)
-    except Exception as error:
+    except Exception:
         # Without this thread nothing would be spoken again, so the engine must stop
-        log(f"speech synthesis stopped: {error}")
-        st.worker_error = error
+        log(f"speech synthesis failed: {traceback.format_exc()}")
         st.stop.set()
         player_wake.set()
 
@@ -3109,7 +3095,7 @@ def run_engine_loop(
         sys.stderr.write(f"missing kokoro files at {MODEL_DIR}\n")
         sys.exit(1)
 
-    list_voices_before_loading()
+    list_voices()
     # The player answers commands while the voice model, by far the slowest part of
     # startup, loads in the worker
     buf: "queue.Queue[BufferedPiece]" = queue.Queue(maxsize=BUFFER_MAX)
@@ -3127,10 +3113,8 @@ def run_engine_loop(
         while True:
             # Cleared before looking, so a signal sent during a pass starts the next one
             player_wake.clear()
-            if st.worker_error is not None:
-                raise RuntimeError("speech synthesis stopped") from st.worker_error
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             if consume_continue(st):
                 publish_status(st, force=True)
@@ -3142,7 +3126,7 @@ def run_engine_loop(
                 return
             process_mutation_requests(buf, st)
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             with st.lock:
                 playing = st.current_projection.filename if st.current_projection is not None else None
@@ -3157,7 +3141,7 @@ def run_engine_loop(
             if st.saw_stop:
                 reject_pending_requests("engine is stopping", st)
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             if consume_control(SKIP):
                 with st.lock:
@@ -3278,7 +3262,7 @@ def run_engine_loop(
                 st,
             )
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             if finished:
                 publish_status(st, force=True)

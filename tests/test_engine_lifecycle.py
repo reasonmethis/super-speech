@@ -128,6 +128,12 @@ def test_speech_starts_with_a_short_piece_that_leaves_time_for_the_next() -> Non
 
     abbreviated = "I read the whole report with Dr. Smith, e.g. the part by J. Doe, yesterday."
     assert lengths(abbreviated, similar)[0] == len(abbreviated)
+    numbered = "These are the three open points. 1. The build is slow."
+    assert lengths(numbered)[-1] == len("1. The build is slow.")
+    # Real ends of sentences, though they look like the cases above
+    for end in ("It fails at step 4.", "Loading took 40 ms."):
+        for separator in (" ", "\n"):
+            assert max(lengths(separator.join([end] * 60))) <= 250
 
     pieces = lengths(*[similar] * 20)
     assert max(pieces) <= 250

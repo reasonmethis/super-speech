@@ -48,7 +48,6 @@ class RunningEngine:
         self.engine = engine
         self.model_may_load = threading.Event()
         self.rendered: list[str] = []
-        self.error: Exception | None = None
         configure_runtime(engine, tmp_path)
         engine.MODEL_PATH = engine.VOICES_PATH = tmp_path / "model"
         with zipfile.ZipFile(engine.MODEL_PATH, "w") as voices:
@@ -75,10 +74,7 @@ class RunningEngine:
         return np.ones(4, dtype=np.float32), 1000
 
     def run(self) -> None:
-        try:
-            self.engine.run_engine_loop()
-        except Exception as error:
-            self.error = error
+        self.engine.run_engine_loop()
 
     def status(self) -> dict:
         try:
@@ -134,9 +130,8 @@ def test_a_model_that_cannot_load_stops_the_engine(
     monkeypatch.setattr(engine, "load_synthesizer", fail)
     running.run()
 
-    assert isinstance(running.error, RuntimeError)
-    assert isinstance(running.error.__cause__, OSError)
     assert running.status()["state"] == "stopped"
+    assert "model file is damaged" in engine.LOG.read_text(encoding="utf-8")
 
 
 def test_new_speech_starts_without_waiting_for_a_poll(
@@ -186,8 +181,8 @@ def test_a_worker_that_fails_stops_the_engine(
     monkeypatch.setattr(engine, "synth_worker", fail)
     running.run()
 
-    assert isinstance(running.error, RuntimeError)
     assert running.status()["state"] == "stopped"
+    assert "the folder cannot be read" in engine.LOG.read_text(encoding="utf-8")
 
 
 def test_cancelling_ends_a_run_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:

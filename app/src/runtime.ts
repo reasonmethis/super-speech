@@ -865,7 +865,6 @@ export interface DesktopApi {
   /** Called when what the window shows has changed */
   onStatusChange(listener: (status: RuntimeStatus) => void): void;
   setPaused(paused: boolean): Promise<RuntimeStatus>;
-  /** Render the start of a Speechicle the user seems about to play */
   mutateTimeline(
     mutation: TimelineMutation,
   ): Promise<TimelineMutationResult<RuntimeStatus>>;
