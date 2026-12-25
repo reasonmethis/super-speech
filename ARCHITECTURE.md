@@ -199,9 +199,10 @@ wait. If it pauses for longer, speech starts, which ends the wait, so the next
 Speechicle may chime again. Later pieces of a Speechicle whose wait chimed stay
 quiet, but a wait that first begins between two pieces chimes.
 
-The chime never plays while the user dictates, while any app records from an
+The chime never starts while the user dictates, while any app records from an
 active recording device, or while speech is paused. If another app still plays
-once that ends, the chime sounds then. Dictation or Pause that begins during the
+half a second after that ends, the chime sounds then. The half second keeps it
+from sounding after a call, where recording and the other voice end together. Dictation or Pause that begins during the
 chime cuts it off, and so does speech. An unreadable microphone state counts as
 recording.
 

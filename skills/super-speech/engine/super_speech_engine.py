@@ -3269,7 +3269,7 @@ def serve() -> None:
         if control_server is not None:
             control_server.stop()
         if waiting_chime is not None:
-            waiting_chime.hush()
+            waiting_chime.stop()
         if audibility_watcher is not None:
             audibility_watcher.stop()
         # Only now, because the watcher's thread asks whether the chime is audible

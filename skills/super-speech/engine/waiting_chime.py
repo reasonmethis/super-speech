@@ -23,10 +23,14 @@ SAMPLE_RATE = 24_000
 PEAK = 0.25
 ATTACK_S = 0.012
 FADE_OUT_S = 0.12
-# A device that takes no audio must not hold up the speech that comes next
+# A device that takes no audio must not keep the chime counted as audible, which
+# would keep microphones muted
 PLAY_LIMIT_S = 2.0
 # One look at the microphones costs a few ms, and the wait loop runs 50 times a second
 MICROPHONE_CHECK_S = 0.25
+# A call ends for the microphone and for the other person's voice at about the same
+# time. Waiting this long shows whether sound goes on that is worth a chime.
+SETTLE_S = 0.5
 
 
 class Partial(NamedTuple):
@@ -78,6 +82,7 @@ class ChimePlayer:
 
     Audio streams must not be opened or closed on two threads at once, so the
     engine calls `stop`, which waits for that thread, before it starts speech.
+    `cut` ends the sound without waiting, because a device can be slow to open.
     """
 
     def __init__(self, *, silent: bool, log: Callable[[str], None]) -> None:
@@ -98,13 +103,14 @@ class ChimePlayer:
         )
         self._thread.start()
 
-    def stop(self) -> None:
-        thread = self._thread
-        if thread is None:
-            return
+    def cut(self) -> None:
         self._stopping.set()
-        thread.join()
-        self._thread = None
+
+    def stop(self) -> None:
+        self.cut()
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
 
     def _play(self) -> None:
         try:
@@ -128,6 +134,8 @@ class ChimePlayer:
                 finished_callback=playback.mark_done,
             )
             try:
+                if self._stopping.is_set():
+                    return
                 stream.start()
                 deadline = time.monotonic() + PLAY_LIMIT_S
                 while not playback.done.wait(0.02):
@@ -144,13 +152,15 @@ class ChimePlayer:
 class Player(Protocol):
     def start(self) -> None: ...
 
+    def cut(self) -> None: ...
+
     def stop(self) -> None: ...
 
     def audible(self) -> bool: ...
 
 
 class WaitingChime:
-    """Sound at most once in each wait, and at most once for each Speechicle.
+    """Sound at most once in each wait.
 
     A wait lasts until speech starts or the queue empties, so a Speechicle that
     joins the queue, or takes over from a skipped one, does not sound again.
@@ -173,6 +183,8 @@ class WaitingChime:
         # The Speechicle that ended the last wait that sounded
         self._sounded_name: str | None = None
         self._next_microphone_check = -float("inf")
+        # Since when nothing but the other app's sound holds speech, or None if unsure
+        self._clear_since: float | None = -float("inf")
         self._check_failed = False
 
     def held(self, name: str | None) -> None:
@@ -184,13 +196,22 @@ class WaitingChime:
             return
         self._next_microphone_check = now + MICROPHONE_CHECK_S
         if self._recording():
+            self._clear_since = None
+            return
+        if self._clear_since is None:
+            self._clear_since = now
+        if now - self._clear_since < SETTLE_S:
             return
         self._wait_sounded = True
         self._log(f"waiting chime for {name}")
         self._player.start()
 
     def hush(self) -> None:
-        """Cut off a chime that is still sounding."""
+        """Stay silent for dictation or Pause, cutting off a chime that sounds."""
+        self._clear_since = None
+        self._player.cut()
+
+    def stop(self) -> None:
         self._player.stop()
 
     def speech_starting(self, name: str) -> None:

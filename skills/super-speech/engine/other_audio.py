@@ -19,6 +19,8 @@ QUIET_S = 1.0
 # Sparse samples can miss the sound on both sides of a pause and mistake it for
 # quiet. One read costs about 2 ms of CPU, so sampling runs only while needed.
 POLL_INTERVAL_S = 0.05
+# Sound heard this recently is still playing, give or take a few samples
+STILL_PLAYING_S = 0.2
 # About -50 dBFS; a session below it counts as silent
 SILENCE_PEAK = 0.003
 
@@ -82,13 +84,13 @@ class OtherAudioMonitor:
         return time.monotonic() - max(since, self._last_heard) < QUIET_S
 
     def sound_is_lasting(self) -> bool:
-        """Whether another app has been playing for at least `QUIET_S`.
+        """Whether another app is playing and has been for at least `QUIET_S`.
 
         `should_wait` is also true before the first quiet period has been seen and
-        after a short notification sound. This is false in both cases.
+        after sound has stopped, such as a short notification. This is false then.
         """
         return (
-            time.monotonic() - self._last_heard < QUIET_S
+            time.monotonic() - self._last_heard < STILL_PLAYING_S
             and self._last_heard - self._heard_since >= QUIET_S
         )
 
