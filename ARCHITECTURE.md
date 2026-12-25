@@ -178,13 +178,13 @@ sampling began, so the first reply after idle time waits at least that second
 from when it was queued, usually while its first piece is still being prepared.
 Current shows "Waiting for quiet" in the window meanwhile. The wait has no time
 limit: speech never starts over another app's sound by itself. Pause, Skip,
-Play, and other commands work during the wait, and a row started with Play skips
-it before its first piece.
+Play, and other commands work during the wait. A row started with Play never
+waits for other apps, in any of its pieces; the rows after it do.
 
-Each later piece of a Speechicle waits the same way before it starts. The gap
-while the next piece is prepared can pass one second, and another app that
-waits for quiet may start speaking in it. Without this wait, both would speak
-at once. The engine's own speech never counts, so a short gap between its
+Each later piece of any other Speechicle waits the same way before it starts.
+The gap while the next piece is prepared can pass one second, and another app
+that waits for quiet may start speaking in it. Without this wait, both would
+speak at once. The engine's own speech never counts, so a short gap between its
 pieces does not make it wait. Stop during this wait still lets the Speechicle
 finish, as it does during playback, so the engine stops only after the other app
 has gone quiet. Skip and Interrupt end the wait at once, and a later Play or newly

@@ -330,10 +330,13 @@ def test_selecting_waiting_chunk_without_playback_archives_older_waiting_items(
     assert not older.exists()
     assert (engine.SPOKEN / older.name).exists()
     assert engine.queue_files_in_order() == [selected, newer]
-    assert state.current_projection is not None and state.current_projection.skip_initial_gap
-    assert engine.consume_initial_gap_skip(state, selected.name)
-    assert not engine.consume_initial_gap_skip(state, selected.name)
-    assert state.current_projection is not None and not state.current_projection.skip_initial_gap
+    assert engine.was_started_by_hand(state, selected.name)
+    # Starting its first piece keeps the fact, so later pieces know it too
+    assert engine.start_current_playback(state, selected.name, "Selected")
+    assert engine.update_current_piece(state, selected.name, 1, 0, 8)
+    assert engine.was_started_by_hand(state, selected.name)
+    engine.clear_current_playback(state, selected.name)
+    assert not engine.was_started_by_hand(state, selected.name)
 
 
 def test_selecting_waiting_chunk_rejects_an_archive_failure(
@@ -1445,7 +1448,7 @@ def test_restarting_current_keeps_the_new_start_after_the_old_piece_ends(
     assert engine.buffered_piece_is_stale(state, current.name, old_generation)
     assert state.claims == {current.name: new_generation}
     # The restarted text starts at once, although another app may be playing
-    assert engine.consume_initial_gap_skip(state, current.name)
+    assert engine.was_started_by_hand(state, current.name)
 
 
 def test_queue_mutation_keeps_an_active_playback_claim_without_buffered_audio(

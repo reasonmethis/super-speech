@@ -18,7 +18,8 @@ from engine_test_support import (
     CallbackStop,
     configure_runtime,
     load_engine,
-    set_current,
+    request_mutation,
+    speechicle_id,
 )
 from other_audio import OtherAudioMonitor
 from waiting_chime import PEAK, SAMPLE_RATE, ChimePlayer, WaitingChime, render_chime
@@ -93,9 +94,13 @@ class Desk:
 
     def say(self, path: Path, pieces: int = 1) -> str:
         """Do what the engine loop does for one Speechicle."""
-        outcome = self.engine.gap_wait(0.0, queue.Queue(), self.state)
+        outcome = None
+        if not self.engine.was_started_by_hand(self.state, path.name):
+            outcome = self.engine.gap_wait(0.0, queue.Queue(), self.state)
         if outcome is None:
-            set_current(self.engine, self.state, path)
+            assert self.engine.start_current_playback(
+                self.state, path.name, path.read_text(encoding="utf-8")
+            )
             for piece in range(pieces):
                 outcome = self.play_piece(path, later=piece > 0)
         self.engine.finish_chunk_playback(path, outcome, True, self.state)
@@ -270,6 +275,53 @@ def test_a_film_that_starts_between_two_pieces_is_announced_once(desk: Desk) -> 
     assert len(desk.spoken) == 3
     assert len(desk.chimes) == 1
     assert desk.spoken[0][1] < desk.chimes[0] < desk.spoken[1][1]
+
+
+def test_a_held_text_that_is_double_clicked_is_read_whole_and_the_next_one_waits(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(desk.engine, "engine_is_running", lambda: True)
+    first, second = desk.queue(1), desk.queue(2)
+    desk.film = lambda now: now < 40
+
+    def double_click() -> None:
+        request_mutation(
+            desk.engine,
+            "play",
+            id=speechicle_id(desk.engine, first),
+            voice=None,
+            restart=True,
+        )
+
+    desk.actions = [(5.0, double_click)]
+
+    assert desk.say(first) == "select"
+    assert desk.spoken == []
+    assert desk.say(first, pieces=3) == "done"
+
+    assert [name for name, _at in desk.spoken] == [first.name] * 3
+    assert desk.spoken[-1][1] < 5 + 3 * desk.PIECE_S
+    assert len(desk.chimes) == 1
+
+    assert desk.say(second) == "done"
+
+    assert desk.spoken[-1][0] == second.name
+    assert desk.spoken[-1][1] > 40
+
+
+def test_a_text_started_by_hand_still_waits_for_dictation_between_pieces(desk: Desk) -> None:
+    path = desk.queue(1)
+    desk.engine.replace_current_projection(
+        desk.state, path.name, "Text 1", started_by_hand=True
+    )
+    desk.film = lambda now: now < 40
+    desk.dictating = lambda now: 1 < now < 10
+
+    desk.say(path, pieces=2)
+
+    [(_name, first), (_same_name, second)] = desk.spoken
+    assert first == 0
+    assert 10 <= second <= 10.2
 
 
 def test_dictation_alone_makes_no_sound(desk: Desk) -> None:

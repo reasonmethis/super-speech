@@ -1558,16 +1558,17 @@ class CurrentProjection:
     """Cached playback details for the Speechicle at the playback boundary.
 
     `active_piece` is empty until the first piece starts. It then keeps the most
-    recent piece while the engine waits for the next one. `skip_initial_gap`
-    remembers that an explicit Play command should bypass the gap before a
-    Speechicle begins.
+    recent piece while the engine waits for the next one. `started_by_hand`
+    remembers, for as long as this Speechicle is Current, that an explicit Play
+    command started it. It then begins without a gap, and no piece of it waits
+    for other apps to go quiet.
     """
 
     filename: str
     text: str
     piece_count: int = field(init=False)
     active_piece: ActivePiece | None = None
-    skip_initial_gap: bool = False
+    started_by_hand: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "piece_count", _piece_count(self.text))
@@ -1649,14 +1650,14 @@ def replace_current_projection(
     filename: str,
     text: str,
     *,
-    skip_initial_gap: bool = False,
+    started_by_hand: bool = False,
 ) -> None:
     """Replace Current after an authoritative timeline transition."""
     with st.lock:
         st.current_projection = CurrentProjection(
             filename,
             text,
-            skip_initial_gap=skip_initial_gap,
+            started_by_hand=started_by_hand,
         )
 
 
@@ -1672,8 +1673,8 @@ def start_current_playback(
         st.current_projection = CurrentProjection(
             filename,
             text,
-            skip_initial_gap=(
-                st.current_projection.skip_initial_gap if st.current_projection is not None else False
+            started_by_hand=(
+                st.current_projection.started_by_hand if st.current_projection is not None else False
             ),
         )
         return True
@@ -1698,18 +1699,15 @@ def update_current_piece(
         return True
 
 
-def consume_initial_gap_skip(st: State, expected_filename: str) -> bool:
-    """Consume the one-shot gap skip attached to a selected Current row."""
+def was_started_by_hand(st: State, filename: str | None) -> bool:
+    """Whether this Speechicle is Current because of an explicit Play command."""
     with st.lock:
         current = st.current_projection
-        if (
-            current is None
-            or current.filename != expected_filename
-            or not current.skip_initial_gap
-        ):
-            return False
-        st.current_projection = replace(current, skip_initial_gap=False)
-        return True
+        return (
+            current is not None
+            and current.filename == filename
+            and current.started_by_hand
+        )
 
 
 def clear_current_playback(st: State, expected_filename: str | None) -> bool:
@@ -2116,7 +2114,7 @@ def apply_play_mutation(
             st,
             target.name,
             selected_text,
-            skip_initial_gap=True,
+            started_by_hand=True,
         )
         st.saw_stop = False
         if public_id_for_path(target) != chunk_id:
@@ -2699,14 +2697,18 @@ def _hold_for_quiet(
     finish dictating or other apps to go quiet, or None to speak.
 
     `waited` holds the unpaused seconds spent on each reason. Only one unbroken
-    dictation has a limit."""
+    dictation has a limit. A Speechicle started with Play waits for dictation only."""
     dictation = "the user to finish dictating"
     dictating = user_is_dictating()
     if not dictating:
         waited.pop(dictation, None)
     if dictating and waited.get(dictation, 0.0) < DICTATION_WAIT_MAX_S:
         reason = dictation
-    elif other_audio_monitor is not None and other_audio_monitor.should_wait():
+    elif (
+        other_audio_monitor is not None
+        and not was_started_by_hand(st, held_chunk_name)
+        and other_audio_monitor.should_wait()
+    ):
         reason = "other apps to be quiet"
     else:
         reason = None
@@ -3060,11 +3062,9 @@ def run_engine_loop(
             ):
                 continue
 
-            skip_initial_gap = buffered.is_first_piece and consume_initial_gap_skip(
-                st,
-                buffered.path.name,
-            )
-            if buffered.is_first_piece and not skip_initial_gap:
+            if buffered.is_first_piece and not was_started_by_hand(
+                st, buffered.path.name
+            ):
                 # The first Speechicle has no gap but may still wait for quiet
                 g = 0.0 if session_first else gap_from_name(buffered.path.name)
                 outcome = gap_wait(g if g is not None else CHUNK_GAP_S, buf, st)
