@@ -85,19 +85,25 @@ async function until(read, message, timeout = 60_000) {
   throw new Error(message);
 }
 
-/** Epoch time at which the engine logged that it opened the speaker for this row */
-function playedAt(id, since) {
+/**
+ * Epoch time at which the speaker ran for this row. Once it runs, the engine logs how long
+ * the silence before this speech was. The first speech of a run has no silence before it, so
+ * for that one this returns when the engine was about to open the speaker
+ */
+function soundStartedAt(id, since, isFirst = false) {
   return until(() => {
-    for (const line of readFileSync(path.join(runtime, "log.txt"), "utf8").split(/\r?\n/).reverse()) {
-      const match = /^(\d\d):(\d\d):(\d\d)\.(\d{3}) play (.*)$/.exec(line);
-      if (match?.[5].includes(id)) {
+    for (const line of readFileSync(path.join(runtime, "log.txt"), "utf8").split(/\r?\n/)) {
+      const match = /^(\d\d):(\d\d):(\d\d)\.(\d{3}) (play|boundary) (.*)$/.exec(line);
+      if (match?.[5] === (isFirst ? "play" : "boundary") && match[6].includes(id)) {
         const time = new Date();
         time.setHours(Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]));
-        return time.getTime() >= since ? time.getTime() : null;
+        if (time.getTime() >= since) {
+          return time.getTime();
+        }
       }
     }
     return null;
-  }, `No playback was logged for ${id}`);
+  }, `No sound was logged for ${id}`);
 }
 
 /** Run `act` in the window and time how long until `done` is true and painted */
@@ -175,7 +181,7 @@ try {
   record("open app: history on screen", Date.now() - launched);
   // An agent speaks before the voice model has loaded
   const early = await speak("The app has just opened.");
-  record("open app: first speech starts", await playedAt(early, launched) - launched);
+  record("open app: first speech starts", await soundStartedAt(early, launched, true) - launched);
   await settle(page);
 
   for (let round = 0; round < rounds; round += 1) {
@@ -193,7 +199,7 @@ try {
     const id = await speak(text);
     record("agent speaks: command returns", Date.now() - spoke);
     record("agent speaks: row on screen", await seen - spoke);
-    record("agent speaks: sound starts", await playedAt(id, spoke) - spoke);
+    record("agent speaks: sound starts", await soundStartedAt(id, spoke) - spoke);
     await settle(page);
 
     // Double-click it to hear it again, then an older row that was never heard since launch
@@ -208,7 +214,7 @@ try {
             .textContent === "Speaking",
         target,
       );
-      record(`${name}: sound starts`, await playedAt(target, clicked) - clicked);
+      record(`${name}: sound starts`, await soundStartedAt(target, clicked) - clicked);
       record(`${name}: row updated`, await update);
     };
     await replay("replay a reply heard before", id);
@@ -227,12 +233,7 @@ try {
 
     const rows = await page.locator(".speechicle-item.is-history").evaluateAll((elements) =>
       elements.map((element) => element.dataset.itemId));
-    await replay("play an older reply", rows.at(-1 - 2 * round));
-    await settle(page);
-    const pointedAt = rows.at(-2 - 2 * round);
-    await page.locator(`[data-item-id="${pointedAt}"] .speechicle-content`).hover();
-    await sleep(1_000);
-    await replay("play an older reply after pointing at it for a second", pointedAt);
+    await replay("play an older reply", rows.at(-1 - round));
     record("clear all", await timed(
       page,
       () => document.querySelector("#clear-queue-button").click(),

@@ -417,3 +417,16 @@ def test_a_row_is_read_once_and_only_a_complete_one_is_remembered(
     reads.clear()
     assert storage.row(path) == ({**expected, "source": "Codex"}, True)
     assert not reads
+
+
+def test_rows_that_left_the_screen_are_forgotten(tmp_path: Path) -> None:
+    storage = prepared_storage(tmp_path)
+    storage.history_snapshot(2)
+    for number in range(5):
+        path = storage.reserve("af_heart", None, f"Reply {number}")
+        storage.row(path)
+        assert storage.archive(path)
+
+    _, shown = storage.history_snapshot(2)
+    assert [item["text"] for item in shown] == ["Reply 4", "Reply 3"]
+    assert {row["text"] for row in storage._rows.values()} == {"Reply 4", "Reply 3"}

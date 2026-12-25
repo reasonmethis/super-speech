@@ -866,7 +866,6 @@ export interface DesktopApi {
   onStatusChange(listener: (status: RuntimeStatus) => void): void;
   setPaused(paused: boolean): Promise<RuntimeStatus>;
   /** Render the start of a Speechicle the user seems about to play */
-  prepareSpeech(speechicleId: string): Promise<void>;
   mutateTimeline(
     mutation: TimelineMutation,
   ): Promise<TimelineMutationResult<RuntimeStatus>>;
@@ -901,7 +900,6 @@ export const IPC_CHANNELS = {
   getVersions: "runtime:get-versions",
   statusChanged: "runtime:status-changed",
   setPaused: "runtime:set-paused",
-  prepareSpeech: "runtime:prepare-speech",
   mutateTimeline: "runtime:mutate-timeline",
   sendInboxMessage: "runtime:send-inbox-message",
   getMuteMicrophone: "settings:get-mute-microphone",

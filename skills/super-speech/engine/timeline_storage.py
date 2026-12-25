@@ -863,6 +863,13 @@ class TimelineStorage:
         self._history_count = len(history_ids)
         self._history_items = [*new_items, *retained][: self._history_limit]
         self._history_dirty = read_failed
+        self._forget_hidden_rows()
+
+    def _forget_hidden_rows(self) -> None:
+        """Remember only the rows that are on screen, however long the engine runs."""
+        shown = {item["id"] for item in self._history_items}
+        shown.update(self.public_id(path) for path in self._speech_files(self.paths.queue))
+        self._rows = {name: row for name, row in self._rows.items() if row["id"] in shown}
 
     def history_snapshot(self, limit: int) -> tuple[int, list[dict[str, object]]]:
         """Return the cached bounded History view, refreshing after mutations."""
@@ -882,14 +889,7 @@ class TimelineStorage:
                 self._history_limit = limit
                 self._history_items = items
                 self._history_dirty = read_failed
-                # Remember only the rows that are on screen
-                shown = {path.name for path in history_files[:limit]}
-                shown.update(
-                    path.name for path in self._speech_files(self.paths.queue)
-                )
-                self._rows = {
-                    name: row for name, row in self._rows.items() if name in shown
-                }
+                self._forget_hidden_rows()
             return self._history_count, self._history_items
 
     def _parse_location(self, value: object, label: str) -> TimelineLocation:

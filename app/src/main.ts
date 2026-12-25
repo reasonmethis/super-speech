@@ -271,8 +271,6 @@ const POINTER_GESTURE_THRESHOLD = 5;
 const QUEUE_REORDER_ANIMATION_MS = 140;
 const CHUNK_DOUBLE_CLICK_MS = 400;
 const STATUS_CHECK_MS = 5_000;
-// A pointer that rests on a row this long may be about to play it
-const PREPARE_AFTER_MS = 150;
 const MANUAL_SOURCE = "Manual";
 
 function timelineMutationBlocked(): boolean {
@@ -1038,11 +1036,11 @@ function toggleSpeechicleExpansion(itemId: string, event: MouseEvent): void {
     return;
   }
   showExpansion(row);
-  // A second click must land on this row too, so what would move the row waits:
+  // A second click must land on this row's text too, so what would move the text waits:
   // collapsing another row, or collapsing this one from under the pointer
   if (
     !expanding && event.detail > 0 &&
-    !row.element.contains(document.elementFromPoint(event.clientX, event.clientY))
+    !row.content.contains(document.elementFromPoint(event.clientX, event.clientY))
   ) {
     row.element.classList.add("is-expanded");
   }
@@ -2547,28 +2545,6 @@ desktopApi?.onMaximizedChange(renderMaximizedState);
 requiredElement<HTMLButtonElement>("hide-button").addEventListener("click", () => {
   void desktopApi?.hide();
 });
-
-let preparedItemId: string | null = null;
-let prepareTimer: number | undefined;
-
-/** Have the engine render a row's start before the user asks to hear it */
-function prepareSpeech(event: Event, delay: number): void {
-  window.clearTimeout(prepareTimer);
-  const id = event.target instanceof Element
-    ? event.target.closest<HTMLElement>(".speechicle-item.is-history")?.dataset.itemId
-    : undefined;
-  if (!id || id === preparedItemId) {
-    return;
-  }
-  prepareTimer = window.setTimeout(() => {
-    preparedItemId = id;
-    void desktopApi?.prepareSpeech(id);
-  }, delay);
-}
-
-speechicleList.addEventListener("pointerover", (event) => prepareSpeech(event, PREPARE_AFTER_MS));
-speechicleList.addEventListener("pointerdown", (event) => prepareSpeech(event, 0));
-speechicleList.addEventListener("focusin", (event) => prepareSpeech(event, PREPARE_AFTER_MS));
 
 function cancelTransientInteractions(): void {
   cancelTimelinePointerDrag();

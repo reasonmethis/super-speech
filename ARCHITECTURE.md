@@ -297,15 +297,9 @@ reorder dropped its rendered pieces, then needs no new synthesis. Audio is kept
 per voice and text. It is lost when the engine exits. The Windows voice is not
 kept, because the user can change it in Control Panel at any time.
 
-When the pointer rests on a History row, or the row is clicked or focused, the
-window sends `prepare` with its ID to the control endpoint. The worker renders
-that row's first piece if it has nothing else to do, so a Play that follows
-starts sooner.
-
 Work that nobody waits for any more must not delay what the user just asked for.
 Kokoro and Chotu renderings can be ended within milliseconds, so the engine ends
-a preparation when real work arrives, and ends the rest of a row's rendering
-when a command takes its place.
+the rest of a row's rendering when a command takes its place.
 
 ## Commands and saved timeline changes
 

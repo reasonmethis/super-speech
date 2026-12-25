@@ -10,8 +10,6 @@ const api: DesktopApi = {
       listener(status);
     });
   },
-  prepareSpeech: (speechicleId) =>
-    ipcRenderer.invoke(IPC_CHANNELS.prepareSpeech, speechicleId),
   setPaused: (paused) => ipcRenderer.invoke(IPC_CHANNELS.setPaused, paused),
   mutateTimeline: (mutation) =>
     ipcRenderer.invoke(IPC_CHANNELS.mutateTimeline, mutation),

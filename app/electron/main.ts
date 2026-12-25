@@ -434,18 +434,6 @@ async function commandableEnginePid(): Promise<number> {
   }
 }
 
-async function prepareSpeech(speechicleId: unknown): Promise<void> {
-  const status = getStatus();
-  // Only a head start, so it never waits for an engine and never reports a failure
-  if (!isSpeechicleId(speechicleId) || !status.engine_running || status.engine_pid === null) {
-    return;
-  }
-  await runEngineControl(runtimeDir(), status.engine_pid, {
-    command: "prepare",
-    id: speechicleId,
-  }).catch(() => undefined);
-}
-
 async function mutateTimeline(
   input: unknown,
 ): Promise<TimelineMutationResult<RuntimeStatus>> {
@@ -1130,9 +1118,6 @@ function registerIpc(): void {
   ipcMain.handle(IPC_CHANNELS.getStatus, getStatus);
   ipcMain.handle(IPC_CHANNELS.loadHistory, (_event, limit) => loadHistory(limit));
   ipcMain.handle(IPC_CHANNELS.getVersions, getVersions);
-  ipcMain.handle(IPC_CHANNELS.prepareSpeech, (_event, speechicleId: unknown) =>
-    prepareSpeech(speechicleId)
-  );
   ipcMain.handle(IPC_CHANNELS.setPaused, (_event, paused: boolean) => setPaused(paused));
   ipcMain.handle(IPC_CHANNELS.mutateTimeline, (_event, mutation: TimelineMutation) =>
     mutateTimeline(mutation)

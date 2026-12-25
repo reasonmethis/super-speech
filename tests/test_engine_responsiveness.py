@@ -19,7 +19,6 @@ from engine_test_support import (
     load_engine,
     prepare_timeline,
     request_mutation,
-    set_current,
     speechicle_id,
 )
 from speech_synthesizer import CancellableSession, RenderingCancelled
@@ -147,83 +146,39 @@ def test_new_speech_starts_without_waiting_for_a_poll(
         assert running.rendered == ["New speech"]
 
 
-def test_a_likely_play_is_prepared_while_the_worker_is_idle(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    engine = load_engine("responsive_prepare")
-    with RunningEngine(engine, monkeypatch, tmp_path) as running:
-        running.model_may_load.set()
-        row = history_row(engine, 1, "First sentence. " + "More to say. " * 20)
-
-        request = {"command": "prepare", "id": speechicle_id(engine, row)}
-        assert engine.execute_control_request(request) == {}
-
-        wait_until(lambda: running.rendered)
-        assert running.rendered[0].startswith("First sentence.")
-        assert len(running.rendered[0]) <= engine.FIRST_PIECE_CHARS
-        assert running.status()["history_count"] == 0 or row.exists()
-
-    with pytest.raises(ValueError):
-        engine.execute_control_request({"command": "prepare", "id": "../escape"})
-
-
-def rendering_state(engine, path: Path, *, piece: int, generation: int):
-    st = engine.State()
-    cancelled: list[bool] = []
-    st.cancel_rendering = lambda: cancelled.append(True)
-    st.rendering = engine.Rendering(path, piece, generation)
-    return st, cancelled
-
-
 def test_only_a_rendering_nobody_waits_for_is_cancelled(tmp_path: Path) -> None:
     engine = load_engine("responsive_cancel")
     configure_runtime(engine, tmp_path)
-    row, other = history_row(engine, 1), history_row(engine, 2)
+    prepare_timeline(engine)
+    path = engine.enqueue_text("A long reply", "af_heart")
+    st = engine.State()
+    cancelled: list[bool] = []
+    st.cancel_rendering = lambda: cancelled.append(True)
+    with st.lock:
+        st.rendering = (path.name, engine._record_claim(st, path)[1])
 
-    st, cancelled = rendering_state(engine, row, piece=2, generation=5)
-    st.claims[row.name] = 5
     engine.wake_worker(st)
     assert not cancelled, "claimed work must finish"
 
-    st.claims.clear()
-    set_current(engine, st, other)
-    engine.wake_worker(st)
+    assert engine.finish_chunk_playback(path, "skip", True, st)
     assert cancelled == [True]
 
-    # The user played the very row that was being prepared
-    st, cancelled = rendering_state(engine, row, piece=1, generation=0)
-    set_current(engine, st, row)
-    engine.wake_worker(st)
-    assert not cancelled
 
+def test_a_worker_that_fails_stops_the_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("responsive_worker_failure")
+    running = RunningEngine(engine, monkeypatch, tmp_path)
+    running.model_may_load.set()
 
-def test_a_cancelled_preparation_waits_for_the_next_idle_moment(tmp_path: Path) -> None:
-    engine = load_engine("responsive_cancelled_preparation")
-    configure_runtime(engine, tmp_path)
-    prepare_timeline(engine)
-    row = history_row(engine, 1)
-    engine._prepare_id = speechicle_id(engine, row)
-    st = engine.State()
-    outcomes = [RenderingCancelled(), (np.ones(4, dtype=np.float32), 1000)]
+    def fail(*_args) -> None:
+        raise PermissionError("the folder cannot be read")
 
-    def create(_text: str, **_options):
-        outcome = outcomes.pop(0)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
+    monkeypatch.setattr(engine, "synth_worker", fail)
+    running.run()
 
-    kokoro = SimpleNamespace(create=create)
-    assert engine.prepare_requested_speech(kokoro, st)
-    assert engine._prepare_id is not None
-    # Real work that has just arrived goes first
-    engine.worker_wake.set()
-    assert engine.prepare_requested_speech(kokoro, st)
-    assert len(outcomes) == 1
-    engine.worker_wake.clear()
-    assert engine.prepare_requested_speech(kokoro, st)
-    assert engine._prepare_id is None
-    assert not engine.prepare_requested_speech(kokoro, st)
-    assert st.rendering is None
+    assert isinstance(running.error, RuntimeError)
+    assert running.status()["state"] == "stopped"
 
 
 def test_cancelling_ends_a_run_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -233,8 +233,6 @@ playback_control = LivePlaybackControl(lambda: PAUSE.exists())
 player_wake = threading.Event()
 # Set when Queue may hold speech that nobody is rendering yet
 worker_wake = threading.Event()
-# The History row whose start the worker should render when it has nothing else to do
-_prepare_id: str | None = None
 # Set while serving on a platform that can tell when other apps make sound
 other_audio_monitor: OtherAudioMonitor | None = None
 waiting_chime: WaitingChime | None = None
@@ -1515,13 +1513,6 @@ def execute_control_request(payload: dict[str, object]) -> object:
                 request.request_id,
                 hold_active=False,
             )
-    if command == "prepare" and set(payload) == {"command", "id"}:
-        global _prepare_id
-        if not is_public_id(payload["id"]):
-            raise ValueError("invalid Speechicle ID")
-        _prepare_id = str(payload["id"])
-        worker_wake.set()
-        return {}
     if command == "wake" and set(payload) == {"command"}:
         player_wake.set()
         worker_wake.set()
@@ -1643,14 +1634,6 @@ class BufferedPiece(NamedTuple):
     claim_generation: int
 
 
-class Rendering(NamedTuple):
-    """The piece the worker is synthesizing. Generation 0 only prepares for a likely Play."""
-
-    path: Path
-    piece_number: int
-    claim_generation: int
-
-
 def _current_status_item(
     path: Path,
     projection: CurrentProjection,
@@ -1682,13 +1665,14 @@ class State:
         # Filename to generation for work being synthesized, buffered, or played
         self.claims: dict[str, int] = {}
         self.next_claim_generation = 0
-        self.rendering: Rendering | None = None
+        # Filename and claim generation of the piece being synthesized
+        self.rendering: tuple[str, int] | None = None
         self.cancel_rendering: Callable[[], None] = lambda: None
         # Active playback-boundary item, including synthesis and inter-item gaps
         self.current_projection: CurrentProjection | None = None
         self.read_failures: dict[str, float] = {}
         self.stop = threading.Event()    # tell the worker to exit
-        self.load_error: Exception | None = None  # why the voice model did not load
+        self.worker_error: Exception | None = None  # why nothing can be synthesized
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
         self.waiting_for_quiet = False   # Current is held for dictation or other apps
         self.timeline_revision = timeline_revision
@@ -1699,18 +1683,8 @@ def wake_worker(st: State) -> None:
     """Have the worker look for work now, ending a rendering nobody waits for."""
     worker_wake.set()
     with st.lock:
-        rendering = st.rendering
-        if rendering is None or _claimed(
-            st, rendering.path.name, rendering.claim_generation
-        ):
-            return
-        current = st.current_projection
-        if current is not None and rendering.piece_number == 1:
-            wanted = SpeechicleFilename.parse(current.filename)
-            rendered = SpeechicleFilename.parse(rendering.path.name)
-            if (wanted.public_id, wanted.voice) == (rendered.public_id, rendered.voice):
-                return
-        st.cancel_rendering()
+        if st.rendering is not None and not _claimed(st, *st.rendering):
+            st.cancel_rendering()
 
 
 def _piece_count(text: str) -> int:
@@ -2594,48 +2568,6 @@ def claim_next_queued_chunk_with_generation(st: State) -> tuple[Path, int] | Non
     return None
 
 
-def prepare_requested_speech(kokoro, st: State) -> bool:
-    """Render the start of the row the user may be about to play.
-
-    The synthesizer keeps the audio, so a Play that follows starts at once. Real
-    work ends this early, and the request then waits for the next idle moment.
-    Return whether the worker should look for real work again.
-    """
-    global _prepare_id
-    public_id = _prepare_id
-    if public_id is None:
-        return False
-    path = timeline.find(SPOKEN, public_id)
-    try:
-        text = path.read_text(encoding="utf-8").strip() if path is not None else ""
-    except (OSError, UnicodeError):
-        text = ""
-    voice = voice_from_name(path.name) if path is not None else ""
-    # The synthesizer does not keep the Windows voice's audio
-    if path is not None and text and voice != WINDOWS_VOICE:
-        with st.lock:
-            if worker_wake.is_set():
-                return True
-            st.rendering = Rendering(path, 1, 0)
-        try:
-            kokoro.create(
-                split_text_pieces(text, SPLIT_CHARS)[0].text,
-                voice=voice,
-                speed=1.0,
-                lang="en-us",
-            )
-        except RenderingCancelled:
-            return True
-        except Exception as error:
-            log(f"could not prepare {path.name}: {error}")
-        finally:
-            with st.lock:
-                st.rendering = None
-    if _prepare_id == public_id:
-        _prepare_id = None
-    return True
-
-
 def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
     """Synthesize claimed Speechicles into a bounded queue of playback pieces."""
     while not st.stop.is_set():
@@ -2645,8 +2577,6 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
         claim = claim_next_queued_chunk_with_generation(st)
         if claim is None:
             heartbeat()
-            if prepare_requested_speech(kokoro, st):
-                continue
             worker_wake.wait(POLL_INTERVAL)
             continue
         nxt, generation = claim
@@ -2683,7 +2613,7 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
             with st.lock:
                 if st.stop.is_set() or not _claimed(st, nxt.name, generation):
                     break
-                st.rendering = Rendering(nxt, idx + 1, generation)
+                st.rendering = (nxt.name, generation)
             heartbeat(force=True)
             t0 = time.time()
             try:
@@ -3050,6 +2980,7 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
                 f"could not archive {path.name}; stopping so it can be retried"
             )
         clear_current_playback(st, path.name)
+    wake_worker(st)
     return True
 
 
@@ -3117,12 +3048,13 @@ def _load_and_synthesize(buf: "queue.Queue[BufferedPiece]", st: State) -> None:
         if not _speech_is_queued():
             warmup(synthesizer)
         consume(WARMUP)
+        synth_worker(synthesizer, buf, st)
     except Exception as error:
-        st.load_error = error
+        # Without this thread nothing would be spoken again, so the engine must stop
+        log(f"speech synthesis stopped: {error}")
+        st.worker_error = error
         st.stop.set()
         player_wake.set()
-        return
-    synth_worker(synthesizer, buf, st)
 
 
 def run_engine_loop(
@@ -3156,8 +3088,8 @@ def run_engine_loop(
         while True:
             # Cleared before looking, so a signal sent during a pass starts the next one
             player_wake.clear()
-            if st.load_error is not None:
-                raise RuntimeError("could not load the voice model") from st.load_error
+            if st.worker_error is not None:
+                raise RuntimeError("speech synthesis stopped") from st.worker_error
             if st.stop.is_set():
                 log("engine stopping after a storage failure")
                 return
