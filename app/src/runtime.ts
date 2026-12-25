@@ -771,7 +771,7 @@ export function adoptTimelineSnapshot(
   const newEngineProcess = candidate.engine_running &&
     candidate.engine_pid !== null &&
     candidate.engine_pid !== current.engine_pid;
-  if (newEngineProcess && candidate.state === "loading") {
+  if (newEngineProcess && candidate.state === "loading" && current !== INITIAL_STATUS) {
     return {
       ...current,
       state: "loading",
@@ -814,6 +814,27 @@ export function adoptTimelineSnapshot(
   };
 }
 
+/** Everything in a status that a window shows, so an unchanged one need not be sent */
+export function shownStatusKey(status: RuntimeStatus): string {
+  return JSON.stringify([
+    status.state,
+    status.engine_pid,
+    status.engine_running,
+    status.installed,
+    // Changes with the rows, their order, voices, sources and inboxes
+    status.timeline_revision,
+    status.queue.length,
+    status.history.length,
+    status.waiting_for_quiet ?? false,
+    status.current && [
+      status.current.id,
+      status.current.piece,
+      status.current.piece_count,
+      status.current.text.length,
+    ],
+  ]);
+}
+
 export function runtimeStatusForMutationSnapshot(
   snapshot: EngineStatus,
   runtime: RuntimeStatus,
@@ -841,7 +862,11 @@ export interface DesktopApi {
   getStatus(): Promise<RuntimeStatus>;
   loadHistory(limit: number): Promise<RuntimeStatus>;
   getVersions(): Promise<VersionInfo>;
+  /** Called when what the window shows has changed */
+  onStatusChange(listener: (status: RuntimeStatus) => void): void;
   setPaused(paused: boolean): Promise<RuntimeStatus>;
+  /** Render the start of a Speechicle the user seems about to play */
+  prepareSpeech(speechicleId: string): Promise<void>;
   mutateTimeline(
     mutation: TimelineMutation,
   ): Promise<TimelineMutationResult<RuntimeStatus>>;
@@ -874,7 +899,9 @@ export const IPC_CHANNELS = {
   getStatus: "runtime:get-status",
   loadHistory: "runtime:load-history",
   getVersions: "runtime:get-versions",
+  statusChanged: "runtime:status-changed",
   setPaused: "runtime:set-paused",
+  prepareSpeech: "runtime:prepare-speech",
   mutateTimeline: "runtime:mutate-timeline",
   sendInboxMessage: "runtime:send-inbox-message",
   getMuteMicrophone: "settings:get-mute-microphone",

@@ -80,6 +80,16 @@ function readEngineControlEndpoint(
   return endpoint;
 }
 
+/** Whether this engine has published where it listens */
+export function engineAcceptsControl(runtimeDirectory: string, enginePid: number): boolean {
+  try {
+    readEngineControlEndpoint(runtimeDirectory, enginePid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function parsePlaybackControlAck(
   value: unknown,
   enginePid: number,

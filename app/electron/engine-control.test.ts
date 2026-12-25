@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  engineAcceptsControl,
   parseEngineControlEndpoint,
   parsePlaybackControlAck,
   runEngineControl,
@@ -115,6 +116,23 @@ test("sends authenticated commands to the running engine endpoint", async () => 
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
+test("an engine accepts commands once it has published its own endpoint", async () => {
+  const runtime = await mkdtemp(path.join(tmpdir(), "super-speech-control-"));
+  try {
+    assert.equal(engineAcceptsControl(runtime, ENGINE_PID), false);
+    await writeFile(path.join(runtime, "control.json"), JSON.stringify({
+      version: 1,
+      engine_pid: ENGINE_PID,
+      port: 4567,
+      token: "a".repeat(64),
+    }));
+    assert.equal(engineAcceptsControl(runtime, ENGINE_PID), true);
+    assert.equal(engineAcceptsControl(runtime, ENGINE_PID + 1), false);
+  } finally {
     await rm(runtime, { recursive: true, force: true });
   }
 });

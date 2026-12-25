@@ -856,6 +856,12 @@ try {
     "A queue refresh did not cancel and clean the active drag",
   );
   await page.mouse.up();
+  await waitFor(
+    () => page.locator("#speechicle-list").evaluate((list) =>
+      list.getAnimations({ subtree: true }).every(({ id }) => id !== "queue-reorder")
+    ),
+    "The rows did not return to their places after the canceled drag",
+  );
   await assertDragClean(page);
   assert.equal(
     await page.locator(`[data-item-id="${secondId}"].is-waiting`).count(),

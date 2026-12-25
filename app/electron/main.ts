@@ -19,6 +19,7 @@ import {
   readFileSync,
   statSync,
   unlinkSync,
+  watch,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -38,6 +39,7 @@ import {
   runtimeStateForSnapshot,
   runtimeStatusForMutationSnapshot,
   runtimeStatusFromEngine,
+  shownStatusKey,
   statusAfterTransientRead,
   statusForEngineProcess,
   type EngineStatus,
@@ -49,7 +51,11 @@ import {
 } from "../src/runtime";
 import { appendAgentInboxMessage } from "./agent-inbox";
 import { writeTextAtomically } from "./atomic-file";
-import { parsePlaybackControlAck, runEngineControl } from "./engine-control";
+import {
+  engineAcceptsControl,
+  parsePlaybackControlAck,
+  runEngineControl,
+} from "./engine-control";
 import {
   MUTE_MICROPHONE,
   WAIT_FOR_QUIET,
@@ -81,6 +87,8 @@ const ENGINE_START_TIMEOUT_MS = 120_000;
 const ENGINE_UNRESPONSIVE_TIMEOUT_MS = 30_000;
 const ENGINE_TERMINATE_TIMEOUT_MS = 5_000;
 const ENGINE_SHUTDOWN_TIMEOUT_MS = 2_000;
+// How long a command waits for an engine that is still starting
+const ENGINE_COMMAND_WAIT_MS = 20_000;
 const ENGINE_RESTART_MAX_DELAY_MS = 30_000;
 const ENGINE_FAILURES_BEFORE_ERROR = 3;
 const MODEL_MIN_BYTES = 300_000_000;
@@ -103,6 +111,8 @@ let engineRestartTimer: NodeJS.Timeout | null = null;
 let quitting = false;
 let lastEngineStatus: EngineStatus | null = null;
 let lastTrayPlaybackAction: TrayPlaybackAction | undefined;
+let sentStatusKey: string | null = null;
+let statusChangeScheduled = false;
 let windowStateSaveTimer: NodeJS.Timeout | null = null;
 let windowStateWrite = Promise.resolve();
 let quitCleanupStarted = false;
@@ -304,17 +314,52 @@ function getStatus(): RuntimeStatus {
     engineRunning,
     engineRunning ? engine?.state : recoveryVisible ? "loading" : undefined,
   );
-  const timeline = statusUnavailable ? null : engine;
+  // Until a new engine reports, show the rows the last one stored
+  const timeline = statusUnavailable ? null : engine ?? storedEngine;
 
   return runtimeStatusFromEngine(timeline, {
     state,
     updated_at: engine?.updated_at ?? 0,
     engine_pid: engineRunning
-      ? (timeline?.engine_pid ?? ownedProcess?.child.pid ?? null)
+      ? (engine?.engine_pid ?? ownedProcess?.child.pid ?? null)
       : null,
     engine_running: engineRunning,
     installed,
   });
+}
+
+/** Tell the window and the tray about a status that differs from the last one sent */
+function publishStatusChange(status = getStatus()): void {
+  refreshTrayMenu(status);
+  const window = mainWindow;
+  const key = shownStatusKey(status);
+  if (key === sentStatusKey || !window || window.isDestroyed()) {
+    return;
+  }
+  sentStatusKey = key;
+  window.webContents.send(IPC_CHANNELS.statusChanged, status);
+}
+
+/** Notice engine changes as they are stored. The health check still finds any that this misses */
+function watchEngineStatus(): void {
+  try {
+    const watcher = watch(runtimeDir(), (_event, filename) => {
+      if (filename !== "status.json" || statusChangeScheduled) {
+        return;
+      }
+      statusChangeScheduled = true;
+      setImmediate(() => {
+        statusChangeScheduled = false;
+        publishStatusChange();
+      });
+    });
+    watcher.on("error", (error) => {
+      console.error("Stopped watching the engine status", error);
+      watcher.close();
+    });
+  } catch (error) {
+    console.error("Could not watch the engine status", error);
+  }
 }
 
 function runEngineCommand(...arguments_: string[]): Promise<string> {
@@ -365,14 +410,40 @@ async function controlEngine(payload: object): Promise<{
   enginePid: number;
   result: unknown;
 }> {
-  const status = getStatus();
-  if (!status.engine_running || status.engine_pid === null) {
-    throw new Error("The Super Speech engine is not running");
-  }
+  const enginePid = await commandableEnginePid();
   return {
-    enginePid: status.engine_pid,
-    result: await runEngineControl(runtimeDir(), status.engine_pid, payload),
+    enginePid,
+    result: await runEngineControl(runtimeDir(), enginePid, payload),
   };
+}
+
+/** Return the running engine, waiting for one that is still starting */
+async function commandableEnginePid(): Promise<number> {
+  const deadline = Date.now() + ENGINE_COMMAND_WAIT_MS;
+  while (true) {
+    const { engine_pid: enginePid, engine_running: running, state } = getStatus();
+    if (running && enginePid !== null && (
+      state !== "loading" || engineAcceptsControl(runtimeDir(), enginePid)
+    )) {
+      return enginePid;
+    }
+    if (state !== "loading" || Date.now() >= deadline) {
+      throw new Error("The Super Speech engine is not running");
+    }
+    await delay(20);
+  }
+}
+
+async function prepareSpeech(speechicleId: unknown): Promise<void> {
+  const status = getStatus();
+  // Only a head start, so it never waits for an engine and never reports a failure
+  if (!isSpeechicleId(speechicleId) || !status.engine_running || status.engine_pid === null) {
+    return;
+  }
+  await runEngineControl(runtimeDir(), status.engine_pid, {
+    command: "prepare",
+    id: speechicleId,
+  }).catch(() => undefined);
 }
 
 async function mutateTimeline(
@@ -594,6 +665,15 @@ async function startEngineOnce(): Promise<void> {
   mkdirSync(path.join(base, "spoken"), { recursive: true });
   mkdirSync(path.join(base, "failed"), { recursive: true });
   const launch = engineLaunch();
+  try {
+    await launchEngine(base, launch);
+  } finally {
+    // Nobody waits for these files, so the engine starts first
+    await updateIntegrations(base, launch);
+  }
+}
+
+async function updateIntegrations(base: string, launch: EngineLaunch | null): Promise<void> {
   const previousAgentSkills = previousAgentSkillInstall(base);
   let agentSkills = previousAgentSkills;
   try {
@@ -602,7 +682,9 @@ async function startEngineOnce(): Promise<void> {
     console.error("Could not synchronize the optional agent skill", error);
   }
   await writeInstallManifest(base, launch, agentSkills);
+}
 
+async function launchEngine(base: string, launch: EngineLaunch | null): Promise<void> {
   const storedSnapshot = readStatusSnapshot(base);
   const storedEngine = parseEngineStatus(storedSnapshot);
   const storedProcess = parseEngineProcessStatus(storedSnapshot);
@@ -649,6 +731,7 @@ async function startEngineOnce(): Promise<void> {
       }
       ownedEngine = null;
       scheduleEngineRestart();
+      publishStatusChange();
     };
     child.once("error", restartAfterUnexpectedExit);
     child.once("exit", restartAfterUnexpectedExit);
@@ -667,7 +750,7 @@ function startEngineHealthMonitor(): void {
   }
   engineHealthTimer = setInterval(() => {
     const status = getStatus();
-    refreshTrayMenu(status);
+    publishStatusChange(status);
     const engine = ownedEngine;
     if (
       engine &&
@@ -1047,6 +1130,9 @@ function registerIpc(): void {
   ipcMain.handle(IPC_CHANNELS.getStatus, getStatus);
   ipcMain.handle(IPC_CHANNELS.loadHistory, (_event, limit) => loadHistory(limit));
   ipcMain.handle(IPC_CHANNELS.getVersions, getVersions);
+  ipcMain.handle(IPC_CHANNELS.prepareSpeech, (_event, speechicleId: unknown) =>
+    prepareSpeech(speechicleId)
+  );
   ipcMain.handle(IPC_CHANNELS.setPaused, (_event, paused: boolean) => setPaused(paused));
   ipcMain.handle(IPC_CHANNELS.mutateTimeline, (_event, mutation: TimelineMutation) =>
     mutateTimeline(mutation)
@@ -1121,12 +1207,13 @@ if (!hasSingleInstanceLock) {
   app.on("window-all-closed", () => {
     // The tray owns the app lifetime
   });
-  void app.whenReady().then(async () => {
+  void app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     registerIpc();
-    await startEngine();
-    startEngineHealthMonitor();
     createWindow();
+    void startEngine();
+    watchEngineStatus();
+    startEngineHealthMonitor();
     createTray();
     if (smokeTest) {
       runSmokeTest();

@@ -1,10 +1,17 @@
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC_CHANNELS, type DesktopApi } from "../src/runtime";
+import { IPC_CHANNELS, type DesktopApi, type RuntimeStatus } from "../src/runtime";
 
 const api: DesktopApi = {
   getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getStatus),
   loadHistory: (limit) => ipcRenderer.invoke(IPC_CHANNELS.loadHistory, limit),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.getVersions),
+  onStatusChange: (listener) => {
+    ipcRenderer.on(IPC_CHANNELS.statusChanged, (_event, status: RuntimeStatus) => {
+      listener(status);
+    });
+  },
+  prepareSpeech: (speechicleId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.prepareSpeech, speechicleId),
   setPaused: (paused) => ipcRenderer.invoke(IPC_CHANNELS.setPaused, paused),
   mutateTimeline: (mutation) =>
     ipcRenderer.invoke(IPC_CHANNELS.mutateTimeline, mutation),
