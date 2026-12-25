@@ -780,6 +780,9 @@ export interface DesktopApi {
   /** Null when this platform cannot tell when other apps make sound */
   getWaitForQuiet(): Promise<boolean | null>;
   setWaitForQuiet(enabled: boolean): Promise<void>;
+  /** Null when this platform cannot tell when other apps make sound */
+  getWaitingChime(): Promise<boolean | null>;
+  setWaitingChime(enabled: boolean): Promise<void>;
   copyText(text: string): Promise<void>;
   openSetup(): Promise<void>;
   minimize(): Promise<void>;
@@ -806,6 +809,8 @@ export const IPC_CHANNELS = {
   setMuteMicrophone: "settings:set-mute-microphone",
   getWaitForQuiet: "settings:get-wait-for-quiet",
   setWaitForQuiet: "settings:set-wait-for-quiet",
+  getWaitingChime: "settings:get-waiting-chime",
+  setWaitingChime: "settings:set-waiting-chime",
   copyText: "runtime:copy-text",
   openSetup: "app:open-setup",
   minimize: "window:minimize",

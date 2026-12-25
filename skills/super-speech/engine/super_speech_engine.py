@@ -75,6 +75,7 @@ from mutation_protocol import (
     validate_request_id,
 )
 from pauseable_audio import PauseableAudio
+from waiting_chime import ChimePlayer, WaitingChime
 from speechicle_identity import (
     VOICE_PATTERN,
     SpeechicleFilename,
@@ -130,6 +131,9 @@ MICROPHONE_MUTE_RECORD = BASE / "microphone-mute.json"
 # The desktop app creates this file when the user wants speech to wait for
 # other apps to go quiet (see other_audio.py)
 WAIT_FOR_QUIET = BASE / "WAIT_FOR_QUIET"
+# The desktop app creates this file when the user turns off the chime that says
+# speech is waiting (see waiting_chime.py); the chime is on without it
+WAITING_CHIME_OFF = BASE / "WAITING_CHIME_OFF"
 # A local dictation app keeps this touched while the user dictates and removes it
 # when the take ends (see `user_is_dictating`)
 DICTATING = BASE / "dictating.alive"
@@ -219,6 +223,7 @@ timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
 playback_control = LivePlaybackControl(lambda: PAUSE.exists())
 # Set while serving on a platform that can tell when other apps make sound
 other_audio_monitor: OtherAudioMonitor | None = None
+waiting_chime: WaitingChime | None = None
 _playback_marker_executor: ThreadPoolExecutor | None = None
 
 
@@ -2704,6 +2709,7 @@ def _hold_for_quiet(
     else:
         reason, limit = None, 0.0
     if reason is not None and waited.get(reason, 0.0) < limit:
+        _sound_waiting_chime(held_chunk_name)
         if reason not in waited:
             waited[reason] = 0.0
             log(f"WAIT_FOR_QUIET {held_chunk_name}: waiting for {reason}")
@@ -2721,6 +2727,16 @@ def _hold_for_quiet(
             )
         )
     return None
+
+
+def _sound_waiting_chime(held_chunk_name: str | None) -> None:
+    """Let the chime sound if only another app's sound keeps speech waiting."""
+    if waiting_chime is None or other_audio_monitor is None:
+        return
+    if user_is_dictating() or playback_control.pause_requested():
+        waiting_chime.hush()
+    elif other_audio_monitor.sound_is_lasting():
+        waiting_chime.held(held_chunk_name)
 
 
 _prev_audio_end: float | None = None
@@ -2774,6 +2790,8 @@ def play_one(
             if stream is None and holding is None:
                 # The status published below must not still say the piece waits
                 st.waiting_for_quiet = False
+                if waiting_chime is not None:
+                    waiting_chime.speech_starting(path.name)
                 playback_control.attach(playback)
                 t0 = time.time()
                 stream = sd.OutputStream(
@@ -3014,6 +3032,8 @@ def run_engine_loop(
             try:
                 buffered = buf.get(timeout=POLL_INTERVAL)
             except queue.Empty:
+                if waiting_chime is not None and not _speech_is_queued():
+                    waiting_chime.queue_emptied()
                 heartbeat()
                 publish_status(st)
                 continue
@@ -3171,8 +3191,10 @@ def clear_transient_signals() -> None:
 
 def _should_watch_other_audio() -> bool:
     """Whether the setting is on and speech is queued, checked many times a second."""
-    if not WAIT_FOR_QUIET.exists():
-        return False
+    return WAIT_FOR_QUIET.exists() and _speech_is_queued()
+
+
+def _speech_is_queued() -> bool:
     try:
         with os.scandir(QUEUE) as entries:
             return next(entries, None) is not None
@@ -3180,9 +3202,16 @@ def _should_watch_other_audio() -> bool:
         return False
 
 
+def _sound_is_audible() -> bool:
+    """Whether the engine makes sound right now, with its voice or its chime."""
+    return playback_control.audible() or (
+        waiting_chime is not None and waiting_chime.audible()
+    )
+
+
 def serve() -> None:
     """Run the single engine process until a stop command or interruption."""
-    global _playback_marker_executor, other_audio_monitor
+    global _playback_marker_executor, other_audio_monitor, waiting_chime
     instance_lock = EngineInstanceLock()
     if not instance_lock.acquire():
         return
@@ -3208,7 +3237,7 @@ def serve() -> None:
                 )
             )
         audibility_watcher = AudibilityWatcher(
-            playback_control.audible, audibility_listeners
+            _sound_is_audible, audibility_listeners
         )
         audibility_watcher.start()
         other_audio = system_other_audio(os.getpid())
@@ -3217,6 +3246,12 @@ def serve() -> None:
                 other_audio, active=_should_watch_other_audio, log=log
             )
             other_audio_monitor.start()
+            waiting_chime = WaitingChime(
+                ChimePlayer(silent=SILENT, log=log),
+                enabled=lambda: not WAITING_CHIME_OFF.exists(),
+                microphone_recording=other_audio.recording,
+                log=log,
+            )
         STORAGE_READY.unlink(missing_ok=True)
         clear_transient_signals()
         timeline_revision, timeline_fingerprint_seed = load_timeline_revision_seed()
@@ -3233,8 +3268,12 @@ def serve() -> None:
     finally:
         if control_server is not None:
             control_server.stop()
+        if waiting_chime is not None:
+            waiting_chime.hush()
         if audibility_watcher is not None:
             audibility_watcher.stop()
+        # Only now, because the watcher's thread asks whether the chime is audible
+        waiting_chime = None
         if other_audio_monitor is not None:
             other_audio_monitor.stop()
             other_audio_monitor = None

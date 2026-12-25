@@ -96,6 +96,10 @@ same Queue and playback implementation.
   reply, and each later part of a long reply, waits until other apps, such as
   another voice assistant, have been silent for a second. It waits at most a
   minute. It is off by default
+- While that setting is on, a soft chime plays once when another app keeps
+  speech from starting, so you know a reply is waiting and can pause the other
+  app or go on. It stays silent while you dictate or an app records from a
+  microphone. Turn it off with "Play a soft chime when waiting"
 
 Agents can attach a short source label to spoken replies. The app shows that
 label beside the voice so simultaneous agent tasks remain distinguishable. An

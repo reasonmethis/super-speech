@@ -50,6 +50,8 @@ class OtherAudioMonitor:
         self._log = log
         self._poll_interval = poll_interval
         self._sampling_since: float | None = None
+        # When the sound last heard began; pauses shorter than QUIET_S do not end it
+        self._heard_since = -float("inf")
         self._last_heard = -float("inf")
         self._read_failed = False
         self._stopping = threading.Event()
@@ -79,27 +81,45 @@ class OtherAudioMonitor:
             return True
         return time.monotonic() - max(since, self._last_heard) < QUIET_S
 
+    def sound_is_lasting(self) -> bool:
+        """Whether another app has been playing for at least `QUIET_S`.
+
+        `should_wait` is also true before the first quiet period has been seen and
+        after a short notification sound. This is false in both cases.
+        """
+        return (
+            time.monotonic() - self._last_heard < QUIET_S
+            and self._last_heard - self._heard_since >= QUIET_S
+        )
+
     def _run(self) -> None:
         while not self._stopping.wait(self._poll_interval):
-            if not self._active():
-                self._sampling_since = None
-                continue
-            if self._sampling_since is None:
-                self._sampling_since = time.monotonic()
-            try:
-                playing = self._other_audio.playing()
-            except OSError as error:
-                # A failed read counts as quiet, so a broken meter never blocks speech
-                if not self._read_failed:
-                    self._log(f"other audio check failed: {error}")
-                self._read_failed = True
-                continue
-            self._read_failed = False
-            if playing:
-                self._last_heard = time.monotonic()
+            self.sample()
+
+    def sample(self) -> None:
+        """Read the meters once, if anything needs to know."""
+        if not self._active():
+            self._sampling_since = None
+            return
+        if self._sampling_since is None:
+            self._sampling_since = time.monotonic()
+        try:
+            playing = self._other_audio.playing()
+        except OSError as error:
+            # A failed read counts as quiet, so a broken meter never blocks speech
+            if not self._read_failed:
+                self._log(f"other audio check failed: {error}")
+            self._read_failed = True
+            return
+        self._read_failed = False
+        if playing:
+            now = time.monotonic()
+            if now - self._last_heard >= QUIET_S:
+                self._heard_since = now
+            self._last_heard = now
 
 
-def system_other_audio(own_process_id: int) -> OtherAudio | None:
+def system_other_audio(own_process_id: int) -> WindowsOtherAudio | None:
     """Return this platform's meter for other apps' sound, or None when unsupported."""
     if sys.platform == "win32":
         return WindowsOtherAudio(own_process_id)
@@ -107,29 +127,36 @@ def system_other_audio(own_process_id: int) -> OtherAudio | None:
 
 
 class WindowsOtherAudio:
-    """Read every active output device's per-app meters, except one process's."""
+    """Read every active device's per-app audio sessions, except one process's."""
 
     def __init__(self, own_process_id: int) -> None:
         self._own_process_id = own_process_id
         self._com_threads = threading.local()
 
     def playing(self) -> bool:
+        return self._any_session(windows_audio.E_RENDER, _session_playing)
+
+    def recording(self) -> bool:
+        """Return whether any other app is recording from a microphone right now."""
+        return self._any_session(windows_audio.E_CAPTURE, _session_active)
+
+    def _any_session(self, flow: int, matches: Callable[[int], bool]) -> bool:
         # Setting up COM costs most of a read, so each thread does it once and
-        # keeps it; the monitor's thread lasts as long as the engine
+        # keeps it; the threads that read last as long as the engine
         if not getattr(self._com_threads, "joined", False):
             windows_audio.join_com()
             self._com_threads.joined = True
         enumerator = windows_audio.create_device_enumerator()
         try:
-            devices = windows_audio.active_devices(enumerator, windows_audio.E_RENDER)
+            devices = windows_audio.active_devices(enumerator, flow)
             try:
-                return any(self._device_playing(device) for device in devices)
+                return any(self._device_matches(device, matches) for device in devices)
             finally:
                 devices.close()
         finally:
             windows_audio.release(enumerator)
 
-    def _device_playing(self, device: int) -> bool:
+    def _device_matches(self, device: int, matches: Callable[[int], bool]) -> bool:
         manager = windows_audio.activate(device, _IID_IAUDIO_SESSION_MANAGER2)
         try:
             sessions = windows_audio.out_pointer(
@@ -145,7 +172,7 @@ class WindowsOtherAudio:
                         )(index, out)
                     )
                     try:
-                        if self._session_playing(session):
+                        if not self._is_own(session) and matches(session):
                             return True
                     finally:
                         windows_audio.release(session)
@@ -155,22 +182,14 @@ class WindowsOtherAudio:
         finally:
             windows_audio.release(manager)
 
-    def _session_playing(self, session: int) -> bool:
+    def _is_own(self, session: int) -> bool:
         control = windows_audio.query_interface(session, _IID_IAUDIO_SESSION_CONTROL2)
         try:
             process_id = wintypes.DWORD()
             windows_audio.call(control, 14, windows_audio.PVOID)(ctypes.byref(process_id))
         finally:
             windows_audio.release(control)
-        if process_id.value == self._own_process_id:
-            return False
-        meter = windows_audio.query_interface(session, _IID_IAUDIO_METER_INFORMATION)
-        try:
-            peak = ctypes.c_float()
-            windows_audio.call(meter, 3, windows_audio.PVOID)(ctypes.byref(peak))
-            return peak.value > SILENCE_PEAK
-        finally:
-            windows_audio.release(meter)
+        return process_id.value == self._own_process_id
 
 
 if sys.platform == "win32":
@@ -188,3 +207,18 @@ if sys.platform == "win32":
     _IID_IAUDIO_METER_INFORMATION = windows_audio.GUID(
         "{C02216F6-8C67-4B5B-9D00-D008E73E0064}"
     )
+    _AUDIO_SESSION_STATE_ACTIVE = 1
+
+    def _session_playing(session: int) -> bool:
+        meter = windows_audio.query_interface(session, _IID_IAUDIO_METER_INFORMATION)
+        try:
+            peak = ctypes.c_float()
+            windows_audio.call(meter, 3, windows_audio.PVOID)(ctypes.byref(peak))
+            return peak.value > SILENCE_PEAK
+        finally:
+            windows_audio.release(meter)
+
+    def _session_active(session: int) -> bool:
+        state = ctypes.c_int()
+        windows_audio.call(session, 3, windows_audio.PVOID)(ctypes.byref(state))
+        return state.value == _AUDIO_SESSION_STATE_ACTIVE

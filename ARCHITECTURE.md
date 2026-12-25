@@ -185,6 +185,34 @@ at once. The engine's own speech never counts, so a short gap between its
 pieces does not make it wait. Stop during this wait still lets the Speechicle
 finish, as it does during playback.
 
+### The waiting chime
+
+Someone watching a film cannot see that speech waits for it, so a soft chime of
+three notes says so once. It sounds when another app has been playing for a full
+second. The second of quiet that every reply waits for, even in a silent room,
+and a short notification sound therefore stay without a chime.
+
+A wait lasts until speech starts or the queue empties, and it chimes at most
+once. Speech that joins the queue meanwhile, or takes over from a skipped row,
+does not chime. Another app that pauses for under a second is still the same
+wait. If it pauses for longer, speech starts, which ends the wait, so the next
+Speechicle may chime again. Later pieces of a Speechicle whose wait chimed stay
+quiet, but a wait that first begins between two pieces chimes.
+
+The chime never plays while the user dictates, while any app records from an
+active recording device, or while speech is paused. If another app still plays
+once that ends, the chime sounds then. Dictation or Pause that begins during the
+chime cuts it off, and so does speech. An unreadable microphone state counts as
+recording.
+
+The engine makes the notes itself at a fixed level, separate from the voice's,
+and plays them from its own process, so the sound meters skip them as they skip
+speech. The chime is not a Speechicle and appears in neither the timeline nor
+status. It does count as Super Speech being audible: it is published in
+`audible-spans.json`, and the microphone mute, when turned on, covers it. The
+chime is on unless the runtime folder holds `WAITING_CHIME_OFF`, which the
+Settings option "Play a soft chime when waiting" creates and removes.
+
 ### Waiting while the user dictates
 
 A local dictation app can hold speech while the user talks to it. While a
@@ -375,12 +403,14 @@ checked status and sends commands through Electron main.
   requests and results
 - `skills/super-speech/engine/inbox_listener.py` follows complete agent inbox
   messages
+- `skills/super-speech/engine/waiting_chime.py` decides when the chime for
+  waiting speech sounds, and makes and plays it
 - `skills/super-speech/engine/audibility.py` tracks when speech is audible and
   publishes those stretches for local apps that must ignore Super Speech
 - `skills/super-speech/engine/microphone_mute.py` mutes Windows microphones
   while speech is audible and restores them after a recent engine crash
 - `skills/super-speech/engine/other_audio.py` notices when other apps make
-  sound, so speech can wait for quiet
+  sound, so speech can wait for quiet, and when they record
 - `skills/super-speech/engine/windows_audio.py` calls the Windows Core Audio
   API for the microphone and other-app sound modules
 - `app/electron/main.ts` owns the window, tray, engine supervision, installer
@@ -389,6 +419,8 @@ checked status and sends commands through Electron main.
   accepting a path from the renderer
 - `app/electron/engine-control.ts` validates the endpoint and sends desktop
   commands to the running engine
+- `app/electron/engine-settings.ts` reads and writes the settings that reach the
+  engine as files
 - `app/electron/atomic-file.ts` safely replaces the desktop install manifest
 - `app/electron/managed-skill.ts` preserves or updates app-managed agent skills
 - `app/electron/tray-menu.ts` maps engine state to the tray playback action
@@ -401,6 +433,7 @@ checked status and sends commands through Electron main.
 - `tests/test_engine_lifecycle.py` covers commands, status, startup, and controls
 - `tests/test_engine_playback.py` covers selection, synthesis, and playback
 - `tests/test_engine_timeline.py` covers engine-level mutations and recovery
+- `tests/test_waiting_chime.py` covers when the chime sounds, on a test clock
 - `app/src/*.test.ts` covers desktop status and drag logic without audio
 - `app/scripts/smoke_*.mjs` covers real Electron behavior with silent audio
 

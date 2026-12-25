@@ -20,6 +20,7 @@ otherwise.
   half-written file
 - `electron/engine-control.ts` sends authenticated commands to the running
   engine and validates playback acknowledgements
+- `electron/engine-settings.ts` keeps the settings that reach the engine as files
 - `electron/managed-skill.ts` owns agent-skill hashing and safe updates
 - `electron/tray-menu.ts` maps engine state to the tray playback action
 - `electron/preload.ts` exposes a small approved API to the window

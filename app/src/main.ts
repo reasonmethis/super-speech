@@ -127,6 +127,7 @@ const microphoneSettings = requiredElement<HTMLElement>("microphone-settings");
 const muteMicrophoneToggle = requiredElement<HTMLInputElement>("mute-microphone-toggle");
 const otherAppsSettings = requiredElement<HTMLElement>("other-apps-settings");
 const waitForQuietToggle = requiredElement<HTMLInputElement>("wait-for-quiet-toggle");
+const waitingChimeToggle = requiredElement<HTMLInputElement>("waiting-chime-toggle");
 
 type Theme = "dark" | "light";
 
@@ -293,18 +294,22 @@ function bindEngineSetting(
   read: (() => Promise<boolean | null>) | undefined,
   write: ((enabled: boolean) => Promise<void>) | undefined,
   name: string,
+  onChange?: (enabled: boolean) => void,
 ): void {
   void read?.().then((enabled) => {
     if (enabled !== null) {
       toggle.checked = enabled;
       section.hidden = false;
+      onChange?.(enabled);
     }
   });
   toggle.addEventListener("change", () => {
     const enabled = toggle.checked;
+    onChange?.(enabled);
     write?.(enabled).catch((error: unknown) => {
       console.error(`Could not change the ${name} setting`, error);
       toggle.checked = !enabled;
+      onChange?.(!enabled);
     });
   });
 }
@@ -322,6 +327,17 @@ bindEngineSetting(
   desktopApi?.getWaitForQuiet,
   desktopApi?.setWaitForQuiet,
   "wait for quiet",
+  // Without that wait, no other app holds speech back and nothing would chime
+  (waits) => {
+    waitingChimeToggle.disabled = !waits;
+  },
+);
+bindEngineSetting(
+  waitingChimeToggle,
+  otherAppsSettings,
+  desktopApi?.getWaitingChime,
+  desktopApi?.setWaitingChime,
+  "waiting chime",
 );
 
 function saveDefaultVoice(voice: string): void {
