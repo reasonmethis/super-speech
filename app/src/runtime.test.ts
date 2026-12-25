@@ -29,6 +29,7 @@ import {
   runtimeStatusForMutationSnapshot,
   runtimeStatusFromEngine,
   runtimeStateForSnapshot,
+  samePlaybackView,
   selectableVoiceOptions,
   replyTargets,
   statusAfterTransientRead,
@@ -115,6 +116,33 @@ function currentItem(
     ...overrides,
   };
 }
+
+test("progress alone can skip a window update, but highlighting and row changes cannot", () => {
+  const shown = liveRuntime({
+    state: "playing",
+    current: currentItem(1),
+    queue: [currentItem(2)],
+    history: [currentItem(3)],
+  });
+  const progress = {
+    ...shown,
+    updated_at: 9,
+    current: currentItem(1, { elapsed_seconds: 0.5 }),
+  };
+  assert.equal(samePlaybackView(shown, progress), true);
+  for (const change of [
+    { current: currentItem(1, { piece: 1, piece_start: 0, piece_end: 7 }) },
+    { current: currentItem(1, { text: "Recovered text" }) },
+    { queue: [currentItem(2, { text: "Recovered text" })] },
+    { history: [currentItem(3, { text: "Recovered text" })] },
+    { timeline_revision: 4 },
+    { engine_pid: 42 },
+    { state: "paused" as const },
+    { waiting_for_quiet: true as const },
+  ]) {
+    assert.equal(samePlaybackView(shown, { ...progress, ...change }), false);
+  }
+});
 
 test("Current offers Play and Delete while it waits for quiet", () => {
   const speaking = liveRuntime({ state: "playing", current: currentItem(1) });

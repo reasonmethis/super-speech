@@ -156,6 +156,11 @@ the app never reads half a snapshot. Short Windows replacement collisions are
 retried. A persistent failure creates `status.failed`; the app then stops
 trusting the previous snapshot.
 
+Electron watches the runtime directory for these replacements and sends visible
+changes to the window. Progress within the same piece only changes the elapsed
+time, so it does not redraw the cards. The one-second engine health check also
+checks for changes in case the file watcher misses an update.
+
 Load more asks the control endpoint to grow that same History view by 50 rows.
 The engine keeps the larger limit until restart and acknowledges it with a
 published snapshot. Polls, mutation results, reply lookup, and the bottom-of-
@@ -277,6 +282,11 @@ The manual composer's default voice is a local UI preference, not an override
 for agents. Agent commands still choose their own voice. Turning off extra
 voices resets an archived manual default to Heart.
 
+The synthesis worker keeps up to 128 recent pieces and 32 MiB of samples in
+memory. Matching text, voice, speed, and language can reuse those samples on
+replay. Each playback gets its own position and pause state. The cache is
+discarded when the engine exits and never writes audio to disk.
+
 ## Commands and saved timeline changes
 
 Headless callers send commands through the engine CLI. Electron sends desktop
@@ -284,6 +294,12 @@ commands to an authenticated loopback endpoint owned by the already-running
 engine. This avoids starting a Python process for each click while keeping
 command behavior in Python. The endpoint file includes a random token and the
 owning process ID, so Electron rejects stale endpoints after an engine restart.
+
+Desktop requests wake the playback loop directly. After publishing its files,
+the CLI sends an authenticated wake request to the running engine. This request
+carries no speech or command details. The player still checks the files on a
+timer, so missing a wake cannot drop a command. The player wakes the synthesis
+worker when the queue changes, and the worker wakes the player with ready audio.
 
 Pause and Resume use an ordered `PAUSE` marker, so paused Current speech and an
 empty Holding timeline stay paused across an engine restart. Skip, Stop, and

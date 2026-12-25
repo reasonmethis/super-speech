@@ -14,6 +14,7 @@ import sysconfig
 import tarfile
 import tempfile
 import urllib.request
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,10 @@ if TYPE_CHECKING:
     import sherpa_onnx
     from kokoro_onnx import Kokoro
     from numpy.typing import NDArray
+
+# About six minutes of mono float32 at 24 kHz, shared by all voices
+REPLAY_BYTES = 32 * 1024 * 1024
+REPLAY_PIECES = 128
 
 ALBA_VOICE = "piper_alba"
 ALBA_DIRECTORY = "piper-alba"
@@ -243,9 +248,38 @@ class SpeechSynthesizer:
         self.phonon: ptts.TTS | None = None
         self.chotu: Chotu | None = None
         self.windows = WindowsSpeech()
+        self._recent: OrderedDict[
+            tuple[str, str, float, str], tuple[NDArray[np.float32], int]
+        ] = OrderedDict()
+        self._recent_bytes = 0
 
     def create(
         self, text: str, *, voice: str, speed: float, lang: str
+    ) -> tuple[NDArray[np.float32], int]:
+        """Reuse samples within this worker, leaving playback and claims to the engine."""
+        key = (text, voice, speed, lang)
+        if key in self._recent:
+            self._recent.move_to_end(key)
+            return self._recent[key]
+
+        samples, rate = self._synthesize(text, voice, speed, lang)
+        if not 0 < samples.nbytes <= REPLAY_BYTES:
+            return samples, rate
+        # Trimmed samples can be a view that keeps a much larger allocation alive
+        if samples.base is not None:
+            samples = samples.copy()
+        while (
+            self._recent_bytes + samples.nbytes > REPLAY_BYTES
+            or len(self._recent) >= REPLAY_PIECES
+        ):
+            _, (oldest, _) = self._recent.popitem(last=False)
+            self._recent_bytes -= oldest.nbytes
+        self._recent[key] = samples, rate
+        self._recent_bytes += samples.nbytes
+        return samples, rate
+
+    def _synthesize(
+        self, text: str, voice: str, speed: float, lang: str
     ) -> tuple[NDArray[np.float32], int]:
         # Speech already stored with such a voice reaches here only when
         # Kokoro's voices could not be listed, which turns off the engine's

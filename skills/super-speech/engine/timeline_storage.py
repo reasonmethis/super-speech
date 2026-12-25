@@ -567,44 +567,43 @@ class TimelineStorage:
             return [*missing, *ordered]
 
     def _saved_ids(self, directory: Path, paths: list[Path]) -> list[str]:
-        live = {self.public_id(path) for path in directory.glob("*.txt")}
-        ids = [self.public_id(path) for path in paths if self.public_id(path) in live]
-        return list(dict.fromkeys(ids))
+        # Removing each match also drops repeated IDs. Only files missing from
+        # the supplied order need sorting, even for a long History.
+        live = {self.public_id(path): path for path in directory.glob("*.txt")}
+        ids = []
+        for path in paths:
+            public_id = self.public_id(path)
+            if live.pop(public_id, None) is not None:
+                ids.append(public_id)
+        history = directory == self.paths.history
+        missing = sorted(
+            live.values(),
+            key=self.history_sort_key if history else self.queue_sort_key,
+            reverse=history,
+        )
+        ids.extend(self.public_id(path) for path in missing)
+        return ids
 
     def save_queue_order(self, paths: list[Path] | None = None) -> None:
         with self._lock:
             ordered = paths if paths is not None else self.queue_files()
             ids = self._saved_ids(self.paths.queue, ordered)
-            missing = sorted(
-                (
-                    path
-                    for path in self.paths.queue.glob("*.txt")
-                    if self.public_id(path) not in ids
-                ),
-                key=self.queue_sort_key,
-            )
-            self._write_order(
-                self.paths.queue_order,
-                [*ids, *(self.public_id(path) for path in missing)],
-            )
+            self._write_order(self.paths.queue_order, ids)
 
     def save_history_order(self, paths: list[Path] | None = None) -> None:
         with self._lock:
             ordered = paths if paths is not None else self.history_files()
             ids = self._saved_ids(self.paths.history, ordered)
-            missing = sorted(
-                (
-                    path
-                    for path in self.paths.history.glob("*.txt")
-                    if self.public_id(path) not in ids
-                ),
-                key=self.history_sort_key,
-                reverse=True,
-            )
-            self._write_order(
-                self.paths.history_order,
-                [*ids, *(self.public_id(path) for path in missing)],
-            )
+            self._write_order(self.paths.history_order, ids)
+            # A move within the visible rows only changes their order. If a
+            # previously hidden row entered the view, refresh it from disk.
+            if not self._history_dirty:
+                cached = {item["id"]: item for item in self._history_items}
+                visible = ids[:self._history_limit]
+                if len(ids) == self._history_count and all(key in cached for key in visible):
+                    self._history_items = [cached[key] for key in visible]
+                else:
+                    self.invalidate_history()
 
     def _write_intent(self, payload: dict[str, object]) -> None:
         if self.paths.intent.exists():
@@ -823,6 +822,12 @@ class TimelineStorage:
                     str(item["id"]): item for item in self._history_items
                 }
                 for path in history_files[:limit]:
+                    # Growing the view only needs to read the newly exposed rows
+                    if not self._history_dirty:
+                        cached = previous.get(self.public_id(path))
+                        if cached and cached["voice"] == self.canonical_filename(path).voice:
+                            items.append(cached)
+                            continue
                     item, item_read_failed = self._history_item(path, previous)
                     items.append(item)
                     read_failed |= item_read_failed
@@ -1455,7 +1460,6 @@ class TimelineStorage:
                     )
                 ordered.insert(ordered.index(destination), source)
             self.save_history_order(ordered)
-            self.invalidate_history()
             return source
 
     def waiting_source(

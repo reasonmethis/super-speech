@@ -2157,7 +2157,7 @@ try {
   }, confirmedStatus);
   for (const state of ["idle", "holding", "playing", "paused"]) {
     for (const fail of [false, true]) {
-      await electronApp.evaluate((_electron, { state, current }) => {
+      await electronApp.evaluate(({ BrowserWindow }, { state, current }) => {
         const test = globalThis.playbackTest;
         test.calls = 0;
         test.complete = null;
@@ -2169,6 +2169,8 @@ try {
           history_count: 0,
           updated_at: test.snapshot.updated_at + 1,
         };
+        // Deliver the fixture through the same notification as a real engine update
+        BrowserWindow.getAllWindows()[0].webContents.send("runtime:status-changed", test.snapshot);
       }, { state, current: backgroundCurrent });
       await waitFor(
         async () => await page.locator("body").getAttribute("data-state") === state,
