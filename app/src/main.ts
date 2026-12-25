@@ -15,6 +15,7 @@ import {
   selectableVoiceOptions,
   replyTargets,
   timelineItems,
+  timelineRowActions,
   type PendingPlayback,
   type PlaybackPresentation,
   type RuntimeStatus,
@@ -597,6 +598,7 @@ function setPlaybackState(state: PlaybackPresentation["state"]): void {
 }
 
 function render(status: RuntimeStatus): void {
+  const waitChanged = isWaitingForQuiet(status) !== isWaitingForQuiet(currentStatus);
   if (status.state !== currentStatus.state) {
     commandStatus.textContent = "";
   }
@@ -735,6 +737,9 @@ function render(status: RuntimeStatus): void {
       ? "Retry clear all"
       : "Clear all";
   renderTimeline(visibleItems, displayedStatus.history_count);
+  if (waitChanged && openMenu?.kind === "action" && openMenu.itemId === status.current?.id) {
+    setOpenMenu(openMenu);
+  }
 }
 
 function clearHistoryDropIndicator(): void {
@@ -1365,16 +1370,18 @@ function renderActionMenu(
 ): void {
   const { item, button } = target;
   const actions: HTMLElement[] = [];
+  const row = timelineRowActions(item.kind, currentStatus);
+  if (row.play) {
+    actions.push(createMenuAction(
+      "Play",
+      () => void playTimelineItem(item, undefined, row.restart),
+    ));
+  }
   if (item.kind === "current" && ["playing", "paused"].includes(currentStatus.state)) {
     actions.push(createMenuAction(
       currentStatus.state === "paused" ? "Resume" : "Pause",
       () => void runPlaybackAction(),
       "is-playback",
-    ));
-  } else if (item.kind !== "current" || currentStatus.state === "stopped") {
-    actions.push(createMenuAction(
-      "Play",
-      () => void playTimelineItem(item),
     ));
   }
   if (item.inbox) {

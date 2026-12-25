@@ -30,6 +30,7 @@ import {
   statusAfterTransientRead,
   statusForEngineProcess,
   timelineItems,
+  timelineRowActions,
   type EngineStatus,
   type RuntimeStatus,
 } from "./runtime.ts";
@@ -110,6 +111,14 @@ function currentItem(
     ...overrides,
   };
 }
+
+test("Play on Current starts it by hand only while it waits for quiet", () => {
+  const speaking = liveRuntime({ state: "playing", current: currentItem(1) });
+  const held = { ...speaking, waiting_for_quiet: true as const };
+  assert.deepEqual(timelineRowActions("current", held), { play: true, restart: true });
+  assert.equal(timelineRowActions("current", speaking).play, false);
+  assert.equal(timelineRowActions("current", { ...held, state: "paused" }).play, false);
+});
 
 test("the window learns from the engine status that Current waits for quiet", () => {
   const written = {

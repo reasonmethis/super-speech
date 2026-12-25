@@ -280,6 +280,14 @@ export function isWaitingForQuiet(status: EngineStatus): boolean {
   return status.state === "playing" && status.waiting_for_quiet === true;
 }
 
+export function timelineRowActions(kind: TimelineItemKind, status: EngineStatus) {
+  const held = kind === "current" && isWaitingForQuiet(status);
+  return {
+    play: kind !== "current" || status.state === "stopped" || held,
+    restart: held,
+  };
+}
+
 export function playbackPresentation(
   status: EngineStatus,
   pendingPlayback: PendingPlayback | null,

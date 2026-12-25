@@ -85,7 +85,9 @@ same Queue and playback implementation.
 - Drag Waiting and History rows to reorder them
 - Use a row's three-dot menu for the actions that apply there. Current has
   Pause or Resume while active and Play when stopped; Waiting and History have
-  Play. All rows have Copy text. Delete moves Waiting into History and
+  Play. While Current says "Waiting for quiet", Play starts it from the
+  beginning over other apps' sound, just like a double-click.
+  All rows have Copy text. Delete moves Waiting into History and
   permanently removes History. A row also has Reply when its agent is
   listening on an inbox
 - Clear all stops Current and moves active speech into History
