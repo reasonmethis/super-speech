@@ -389,7 +389,7 @@ body.playback-expanded footer {
   flex: 1;
   align-items: center;
   gap: 8px;
-  padding: 6px 6px;
+  padding: 6px;
   border: 0;
   border-radius: 12px;
   background: transparent;
@@ -467,7 +467,7 @@ body.playback-expanded footer {
 .collapsed-meta {
   display: none;
   min-width: 0;
-  flex: 1 1 0;
+  flex: 1 0 56px;
   overflow: hidden;
   color: var(--text-muted);
   font-size: 11px;
@@ -1025,8 +1025,21 @@ body[data-state="loading"] .playback-copy {
 }
 
 .playback-card.is-collapsed:not(.is-expanded) .status-line {
-  width: 100%;
-  gap: 6px;
+  width: calc(100% + 3px);
+  max-width: none;
+  height: 15px;
+  margin-left: -3px;
+  padding-left: 3px;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  column-gap: 6px;
+  row-gap: 8px;
+  overflow: hidden;
+  line-height: 15px;
+}
+
+.playback-card.is-collapsed:not(.is-expanded) #status-label {
+  max-width: calc(100% - 14px);
 }
 
 .playback-card.is-collapsed:not(.is-expanded) .playback-toggle-chevron {
@@ -1045,7 +1058,6 @@ body[data-state="loading"] .playback-copy {
 .playback-card.is-collapsed:not(.is-expanded) .playback-control {
   width: 44px;
   height: 44px;
-  flex: 0 0 44px;
   margin-top: 0;
 }
 
@@ -1056,15 +1068,12 @@ body[data-state="loading"] .playback-copy {
 .playback-card.is-collapsed:not(.is-expanded) .playback-button {
   width: 44px;
   height: 44px;
+}
+
+body:not([data-theme="light"], [data-state="idle"], [data-state="loading"]) .playback-card.is-collapsed:not(.is-expanded) .playback-button {
   box-shadow:
     0 6px 18px color-mix(in srgb, var(--accent-deep) 35%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.3);
-}
-
-body[data-theme="light"] .playback-card.is-collapsed:not(.is-expanded) .playback-button,
-body[data-state="idle"] .playback-card.is-collapsed:not(.is-expanded) .playback-button,
-body[data-state="loading"] .playback-card.is-collapsed:not(.is-expanded) .playback-button {
-  box-shadow: none;
 }
 
 body[data-theme="light"][data-state="idle"] .playback-card.is-collapsed:not(.is-expanded) .playback-button,
@@ -1090,23 +1099,20 @@ body[data-state="loading"] .playback-card.is-collapsed:not(.is-expanded) .playba
   height: 40px;
 }
 
-.playback-card.is-collapsed:not(.is-expanded) .playback-copy,
+.playback-card.is-collapsed:not(.is-expanded, .is-composing) .playback-copy,
 .playback-card.is-collapsed:not(.is-expanded) .metadata-row {
   display: none;
 }
 
 .playback-card.is-collapsed.is-composing:not(.is-expanded) .playback-copy {
-  display: block;
   grid-column: 1 / -1;
-  width: 100%;
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
   text-align: left;
 }
 
-.playback-card.is-collapsed.is-composing:not(.is-expanded) .playback-copy h2,
-.playback-card.is-collapsed.is-composing:not(.is-expanded) .current-text {
+.playback-card.is-collapsed.is-composing:not(.is-expanded) .playback-copy h2 {
   display: none;
 }
 

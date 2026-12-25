@@ -408,6 +408,35 @@ try {
     await page.locator(".timeline-section").evaluate((section) => !section.inert),
     "Collapsing playback did not restore timeline navigation",
   );
+  const playbackToggle = page.locator("#playback-toggle");
+  await playbackToggle.click();
+  assert.equal(await playbackToggle.getAttribute("aria-expanded"), "false");
+  const foldedBox = await page.locator("#playback-card").boundingBox();
+  const foldedButton = await page.locator("#playback-button").boundingBox();
+  assert(foldedBox && foldedBox.height < 80, "Collapsed playback card must fit one row");
+  assert(
+    foldedButton && Math.round(foldedButton.width) === 44 && Math.round(foldedButton.height) === 44,
+    "Collapsed playback button must stay 44 px",
+  );
+  await page.locator("#playback-button").click();
+  await waitFor(
+    async () => await page.locator("body").getAttribute("data-state") === "playing",
+    "Collapsed playback button did not resume playback",
+  );
+  assert.equal(await playbackToggle.getAttribute("aria-expanded"), "false");
+  await page.locator("#playback-button").click();
+  await waitFor(
+    async () => await page.locator("body").getAttribute("data-state") === "paused",
+    "Collapsed playback button did not pause playback",
+  );
+  await page.reload();
+  await waitFor(
+    async () => await page.locator("body").getAttribute("data-state") === "paused",
+    "Reload did not settle while playback card was collapsed",
+  );
+  assert.equal(await playbackToggle.getAttribute("aria-expanded"), "false");
+  await playbackToggle.click();
+  assert.equal(await playbackToggle.getAttribute("aria-expanded"), "true");
   const settingsButton = page.locator("#settings-button");
   const settingsPanel = page.locator("#settings-panel");
   await settingsButton.click();
