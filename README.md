@@ -87,9 +87,9 @@ same Queue and playback implementation.
   Pause or Resume while active and Play when stopped; Waiting and History have
   Play. While Current says "Waiting for quiet", Play starts it from the
   beginning over other apps' sound, just like a double-click.
-  All rows have Copy text. Delete moves Waiting into History and
-  permanently removes History. A row also has Reply when its agent is
-  listening on an inbox
+  All rows have Copy text. Delete moves a Waiting row or Current held for
+  quiet into History. In History it removes the row permanently. A row
+  also has Reply when its agent is listening on an inbox
 - Clear all stops Current and moves active speech into History
 - When Super Speech is idle, type or paste text into the main card, choose a
   voice, and add it as a Speechicle

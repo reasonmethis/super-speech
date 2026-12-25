@@ -214,7 +214,7 @@ SPLIT_CHARS = int(os.environ.get("SUPER_SPEECH_SPLIT_CHARS", "250"))
 
 SILENT = bool(os.environ.get("SUPER_SPEECH_SILENT"))
 
-STATUS_VERSION = 22
+STATUS_VERSION = 23
 STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
@@ -2215,14 +2215,21 @@ def apply_archive_mutation(
     buf: "queue.Queue[BufferedPiece]",
     st: State,
     request: ArchiveMutation,
-) -> None:
-    """Move one Waiting row to History without changing Current."""
-    ordered, source = timeline.waiting_source(request.id)
+) -> Literal["select"] | None:
+    """Move a Waiting row or Current held for quiet to History."""
+    ordered, source = timeline.waiting_source(
+        request.id, include_current=st.waiting_for_quiet
+    )
     current_name = ordered[0].name
     if not archive(source):
         raise RuntimeError(f"could not archive Waiting Speechicle: {request.id}")
+    if source == ordered[0]:
+        invalidate_claim(st, current_name)
+        clear_current_playback(st, current_name)
+        return "select"
     discarded = _finish_waiting_mutation(buf, st, current_name)
     log(f"QUEUE archive {source.name}; discarded {discarded} banked piece(s)")
+    return None
 
 
 def apply_waiting_move_mutation(
@@ -2287,7 +2294,7 @@ def process_mutation_requests(
 ) -> MutationEffect | None:
     """Apply claimable mutations in order and return their playback effect.
 
-    A Play that restarts playback returns `select`; Clear returns `clear`. The
+    Replacing Current returns `select`; Clear returns `clear`. The
     later of those commands replaces the earlier result. With neither, a Queue
     change returns `queue_changed`; no relevant change returns `None`.
     """
@@ -2379,12 +2386,14 @@ def process_mutation_requests(
                     if queue_changed:
                         effect = effect or "queue_changed"
             elif isinstance(request, ArchiveMutation):
-                apply_archive_mutation(buf, st, request)
-                effect = effect or "queue_changed"
+                archive_effect = apply_archive_mutation(buf, st, request)
+                effect = archive_effect or effect or "queue_changed"
             elif isinstance(request, DeleteMutation):
                 apply_delete_mutation(request)
             else:
                 assert_never(request)
+            if effect in {"select", "clear"}:
+                st.waiting_for_quiet = False
             finalize_accepted_command(
                 request.command_sequence,
                 st,
@@ -3458,10 +3467,10 @@ def cli(argv: list[str] | None = None) -> int:
         help="History Speechicle ID to insert before; omit to move it last on screen",
     )
     archive_command = commands.add_parser(
-        "archive", help="move one Waiting Speechicle to History"
+        "archive", help="move a Waiting row or Current held for quiet to History"
     )
     archive_command.add_argument(
-        "speechicle_id", help="Waiting Speechicle ID from status output"
+        "speechicle_id", help="Speechicle ID from status output"
     )
     delete_command = commands.add_parser(
         "delete", help="permanently delete one History Speechicle"

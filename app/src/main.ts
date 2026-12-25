@@ -1394,7 +1394,7 @@ function renderActionMenu(
     "Copy text",
     () => void desktopApi?.copyText(item.text),
   ));
-  if (item.kind === "waiting") {
+  if (row.archive) {
     actions.push(createMenuAction(
       "Delete",
       () => void archiveWaitingItem(item.id),
@@ -2039,15 +2039,15 @@ async function moveHistoryItem(id: string, beforeId: string | null): Promise<voi
 }
 
 async function archiveWaitingItem(id: string): Promise<void> {
-  const item = currentStatus.queue.find((queued) => queued.id === id);
-  if (!item) {
+  const item = visibleTimelineItems().find((entry) => entry.id === id);
+  if (!item || !timelineRowActions(item.kind, currentStatus).archive) {
     return;
   }
   await runTimelineMutation(
     {
       kind: "row",
       mutation: { type: "archive", id },
-      item: { ...item, kind: "waiting", position: null },
+      item,
     },
     "Could not move waiting speech to History. Try again.",
   );

@@ -11,7 +11,7 @@ const RUNTIME_STATES = [
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 export type PlaybackRuntimeState = "holding" | "idle" | "paused" | "playing";
 
-export const ENGINE_STATUS_VERSION = 22 as const;
+export const ENGINE_STATUS_VERSION = 23 as const;
 export const AGENT_MESSAGE_TEXT_MAX = 4_000;
 
 const SPEECHICLE_ID = /^sp_[0-9a-f]{32}$/;
@@ -285,6 +285,7 @@ export function timelineRowActions(kind: TimelineItemKind, status: EngineStatus)
   return {
     play: kind !== "current" || status.state === "stopped" || held,
     restart: held,
+    archive: kind === "waiting" || held,
   };
 }
 

@@ -1458,13 +1458,15 @@ class TimelineStorage:
             self.invalidate_history()
             return source
 
-    def waiting_source(self, public_id: str) -> tuple[list[Path], Path]:
-        """Find a Waiting row; Queue's first row is Current, not Waiting."""
+    def waiting_source(
+        self, public_id: str, *, include_current: bool = False
+    ) -> tuple[list[Path], Path]:
+        """Only Delete can include Current while it waits for quiet."""
         ordered = self.queue_files()
         source = next(
             (path for path in ordered if self.public_id(path) == public_id), None
         )
-        if source is None or (ordered and source == ordered[0]):
+        if source is None or (not include_current and source == ordered[0]):
             raise ValueError(f"Speechicle not found in Waiting: {public_id}")
         return ordered, source
 
