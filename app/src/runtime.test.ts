@@ -12,6 +12,7 @@ import {
   defaultComposerVoice,
   engineProcessIsLive,
   isSpeechicleId,
+  isWaitingForQuiet,
   moveSpeechicleItemBefore,
   mutationResultMatchesRequest,
   ownedEngineRestartReason,
@@ -22,6 +23,7 @@ import {
   parseTimelineMutation,
   parseTimelineMutationResult,
   runtimeStatusForMutationSnapshot,
+  runtimeStatusFromEngine,
   runtimeStateForSnapshot,
   selectableVoiceOptions,
   replyTargets,
@@ -108,6 +110,48 @@ function currentItem(
     ...overrides,
   };
 }
+
+test("the window learns from the engine status that Current waits for quiet", () => {
+  const written = {
+    ...status,
+    state: "playing",
+    current: currentItem(1),
+    waiting_for_quiet: true,
+  };
+  const process = {
+    state: "playing" as const,
+    updated_at: 1,
+    engine_pid: 41,
+    engine_running: true,
+    installed: true,
+  };
+
+  const shown = runtimeStatusFromEngine(parseEngineStatus(written), process);
+
+  assert.deepEqual(shown, { ...written, ...process });
+  assert.equal(isWaitingForQuiet(shown), true);
+  const speaking = { ...written, waiting_for_quiet: undefined };
+  assert.equal(
+    isWaitingForQuiet(runtimeStatusFromEngine(parseEngineStatus(speaking), process)),
+    false,
+  );
+});
+
+test("without an engine status the window shows an empty timeline", () => {
+  const process = {
+    state: "stopped" as const,
+    updated_at: 0,
+    engine_pid: null,
+    engine_running: false,
+    installed: true,
+  };
+
+  assert.deepEqual(runtimeStatusFromEngine(null, process), {
+    ...status,
+    ...process,
+    timeline_revision: 0,
+  });
+});
 
 test("archives only registered voices", () => {
   assert.deepEqual(

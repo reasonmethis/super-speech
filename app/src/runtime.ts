@@ -197,6 +197,32 @@ export interface RuntimeStatus extends EngineStatus {
   installed: boolean;
 }
 
+/**
+ * Combine the engine's own status with what the app knows about its process.
+ *
+ * Every engine field passes through, so a field added to the engine status
+ * reaches the window without being listed here.
+ */
+export function runtimeStatusFromEngine(
+  engine: EngineStatus | null,
+  process: Pick<
+    RuntimeStatus,
+    "state" | "updated_at" | "engine_pid" | "engine_running" | "installed"
+  >,
+): RuntimeStatus {
+  return {
+    version: ENGINE_STATUS_VERSION,
+    timeline_revision: 0,
+    current: null,
+    queue_count: 0,
+    queue: [],
+    history_count: 0,
+    history: [],
+    ...engine,
+    ...process,
+  };
+}
+
 export function compatibleEngineIsRunning(
   status: EngineStatus | null,
   storedProcessRunning: boolean,

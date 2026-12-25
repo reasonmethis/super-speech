@@ -24,7 +24,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ENGINE_STATUS_VERSION,
   IPC_CHANNELS,
   compatibleEngineIsRunning,
   engineProcessIsLive,
@@ -38,6 +37,7 @@ import {
   playbackStateForBoundary,
   runtimeStateForSnapshot,
   runtimeStatusForMutationSnapshot,
+  runtimeStatusFromEngine,
   statusAfterTransientRead,
   statusForEngineProcess,
   type EngineStatus,
@@ -306,9 +306,7 @@ function getStatus(): RuntimeStatus {
   );
   const timeline = statusUnavailable ? null : engine;
 
-  const status: RuntimeStatus = {
-    version: ENGINE_STATUS_VERSION,
-    timeline_revision: timeline?.timeline_revision ?? 0,
+  return runtimeStatusFromEngine(timeline, {
     state,
     updated_at: engine?.updated_at ?? 0,
     engine_pid: engineRunning
@@ -316,13 +314,7 @@ function getStatus(): RuntimeStatus {
       : null,
     engine_running: engineRunning,
     installed,
-    current: timeline?.current ?? null,
-    queue_count: timeline?.queue_count ?? 0,
-    queue: timeline?.queue ?? [],
-    history_count: timeline?.history_count ?? 0,
-    history: timeline?.history ?? [],
-  };
-  return status;
+  });
 }
 
 function runEngineCommand(...arguments_: string[]): Promise<string> {
