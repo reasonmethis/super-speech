@@ -839,6 +839,7 @@ export function runtimeStatusForMutationSnapshot(
 
 export interface DesktopApi {
   getStatus(): Promise<RuntimeStatus>;
+  onStatusChange?(listener: (status: RuntimeStatus) => void): void;
   loadHistory(limit: number): Promise<RuntimeStatus>;
   getVersions(): Promise<VersionInfo>;
   setPaused(paused: boolean): Promise<RuntimeStatus>;
@@ -872,6 +873,7 @@ export function statusForEngineProcess(
 
 export const IPC_CHANNELS = {
   getStatus: "runtime:get-status",
+  statusChanged: "runtime:status-changed",
   loadHistory: "runtime:load-history",
   getVersions: "runtime:get-versions",
   setPaused: "runtime:set-paused",

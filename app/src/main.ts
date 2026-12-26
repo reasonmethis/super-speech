@@ -197,6 +197,24 @@ interface TimelinePointerDrag {
   pointerOffsetY: number;
   width: number;
   height: number;
+  ghost: HTMLElement | null;
+}
+
+interface TimelineRowRefs {
+  row: HTMLDivElement;
+  item: TimelineItem;
+  dragHandle: HTMLButtonElement | null;
+  body: HTMLDivElement;
+  speechicle: HTMLButtonElement;
+  textEl: HTMLParagraphElement;
+  meta: HTMLDivElement;
+  inlineVoice: HTMLButtonElement;
+  sourceEl: HTMLSpanElement;
+  actionEl: HTMLSpanElement;
+  replyButton: HTMLButtonElement | null;
+  actions: HTMLDivElement;
+  menuButton: HTMLButtonElement;
+  accessibleText: HTMLDivElement;
 }
 
 interface SpeechiclePointerGesture {
@@ -222,7 +240,11 @@ let commandPending = false;
 let pendingTimelineMutation: PendingTimelineMutation | null = null;
 let failedTimelineMutation: TimelineMutationFailure | null = null;
 let expandedItemId: string | null = null;
-let renderedTimelineKey: string | null = null;
+let renderedTimelineSignature: string | null = null;
+const timelineRowMap = new Map<string, TimelineRowRefs>();
+const timelineDividerMap = new Map<TimelineSection, HTMLDivElement>();
+let timelineEmptyNode: HTMLDivElement | null = null;
+let lastRenderedCurrentTextKey: string | null = null;
 let timelinePointerDrag: TimelinePointerDrag | null = null;
 let speechiclePointerGesture: SpeechiclePointerGesture | null = null;
 const suppressedSpeechicleClicks = new WeakSet<HTMLButtonElement>();
@@ -538,17 +560,102 @@ function openComposer(): void {
   requestAnimationFrame(() => composerText.focus());
 }
 
+function setAttrIfChanged(
+  element: Element,
+  name: string,
+  value: string,
+): void {
+  if (element.getAttribute(name) !== value) {
+    element.setAttribute(name, value);
+  }
+}
+
+function setTextIfChanged(element: Element, value: string): void {
+  if (element.textContent !== value) {
+    element.textContent = value;
+  }
+}
+
+function statusVisiblyChanged(
+  previous: RuntimeStatus,
+  next: RuntimeStatus,
+): boolean {
+  if (previous === next) {
+    return false;
+  }
+  if (
+    previous.state !== next.state ||
+    previous.engine_running !== next.engine_running ||
+    previous.installed !== next.installed ||
+    previous.engine_pid !== next.engine_pid ||
+    previous.timeline_revision !== next.timeline_revision ||
+    previous.waiting_for_quiet !== next.waiting_for_quiet ||
+    previous.queue_count !== next.queue_count ||
+    previous.history_count !== next.history_count ||
+    previous.queue.length !== next.queue.length ||
+    previous.history.length !== next.history.length
+  ) {
+    return true;
+  }
+  const prevCurrent = previous.current;
+  const nextCurrent = next.current;
+  if ((prevCurrent === null) !== (nextCurrent === null)) {
+    return true;
+  }
+  if (prevCurrent && nextCurrent) {
+    if (
+      prevCurrent.id !== nextCurrent.id ||
+      prevCurrent.text !== nextCurrent.text ||
+      prevCurrent.voice !== nextCurrent.voice ||
+      prevCurrent.source !== nextCurrent.source ||
+      prevCurrent.inbox !== nextCurrent.inbox ||
+      prevCurrent.piece !== nextCurrent.piece ||
+      prevCurrent.piece_count !== nextCurrent.piece_count ||
+      prevCurrent.piece_start !== nextCurrent.piece_start ||
+      prevCurrent.piece_end !== nextCurrent.piece_end
+    ) {
+      return true;
+    }
+  }
+  if (
+    previous.queue.length > 0 &&
+    (previous.queue[0]?.id !== next.queue[0]?.id ||
+      previous.queue[previous.queue.length - 1]?.id !==
+        next.queue[next.queue.length - 1]?.id)
+  ) {
+    return true;
+  }
+  if (
+    previous.history.length > 0 &&
+    (previous.history[0]?.id !== next.history[0]?.id ||
+      previous.history[previous.history.length - 1]?.id !==
+        next.history[next.history.length - 1]?.id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function renderCurrentSpeechText(
   fallback: string,
   current: RuntimeStatus["current"],
 ): void {
+  const renderKey = `${playbackExpanded ? "1" : "0"}|${
+    current
+      ? `${current.id}:${current.piece}:${current.piece_start}:${current.piece_end}:${current.text.length}`
+      : fallback
+  }`;
+  if (renderKey === lastRenderedCurrentTextKey) {
+    return;
+  }
+  lastRenderedCurrentTextKey = renderKey;
   const segments = current ? currentPieceSegments(current) : null;
   if (!playbackExpanded) {
-    currentText.textContent = segments?.current ?? fallback;
+    setTextIfChanged(currentText, segments?.current ?? fallback);
     return;
   }
   if (!current || !segments) {
-    currentText.textContent = fallback;
+    setTextIfChanged(currentText, fallback);
     return;
   }
   const active = document.createElement("mark");
@@ -874,12 +981,16 @@ function beginTimelinePointerDrag(
     pointerOffsetY: event.clientY - bounds.top,
     width: bounds.width,
     height: bounds.height,
+    ghost: null,
   };
 }
 
 function draggableRow(kind: DraggableKind, id: string): HTMLElement | null {
-  return [...speechicleList.querySelectorAll<HTMLElement>(`.speechicle-item.is-${kind}`)]
-    .find((row) => row.dataset.itemId === id) ?? null;
+  const refs = timelineRowMap.get(id);
+  if (refs && refs.row.classList.contains(`is-${kind}`)) {
+    return refs.row;
+  }
+  return null;
 }
 
 function activateTimelinePointerDrag(drag: TimelinePointerDrag): boolean {
@@ -908,6 +1019,7 @@ function activateTimelinePointerDrag(drag: TimelinePointerDrag): boolean {
   ghost.style.width = `${bounds.width}px`;
   ghost.style.height = `${bounds.height}px`;
   document.body.append(ghost);
+  drag.ghost = ghost;
   speechicleList.classList.add("is-timeline-dragging");
   row.classList.add("is-drag-source");
   return true;
@@ -1032,7 +1144,11 @@ function scheduleSpeechicleExpansion(itemId: string): void {
   pendingSpeechicleExpansion = expansion;
 }
 
-function applyDragVisualOrder(kind: DraggableKind, visualOrder: readonly string[]): void {
+function applyDragVisualOrder(
+  kind: DraggableKind,
+  visualOrder: readonly string[],
+  animate = true,
+): void {
   const rows = [...speechicleList.querySelectorAll<HTMLElement>(`.speechicle-item.is-${kind}`)];
   const currentOrder = rows.map((row) => row.dataset.itemId ?? "");
   if (
@@ -1062,7 +1178,7 @@ function applyDragVisualOrder(kind: DraggableKind, visualOrder: readonly string[
     }
   }
   updateTimelineRows(visibleTimelineItems());
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (!animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     return;
   }
   for (const row of rows) {
@@ -1116,7 +1232,7 @@ function updateTimelinePointerDrag(event: PointerEvent): void {
     Math.max(event.clientX - drag.pointerOffsetX, listBounds.left),
     listBounds.right - drag.width,
   );
-  const ghost = document.querySelector<HTMLElement>(".timeline-drag-ghost");
+  const ghost = drag.ghost ?? document.querySelector<HTMLElement>(".timeline-drag-ghost");
   if (!ghost) {
     cancelTimelinePointerDrag();
     return;
@@ -1196,11 +1312,12 @@ function settleTimelineDragPresentation(
   drag: TimelinePointerDrag,
   visualOrder: readonly string[] | null,
   errorMessage: string,
+  animate = true,
 ): boolean {
   let projectionFailed = false;
   try {
     if (visualOrder) {
-      applyDragVisualOrder(drag.state.kind, visualOrder);
+      applyDragVisualOrder(drag.state.kind, visualOrder, animate);
     }
   } catch (error) {
     console.error(errorMessage, error);
@@ -1209,7 +1326,7 @@ function settleTimelineDragPresentation(
     releaseQueuePointer(drag.state.pointerId);
   }
   if (projectionFailed) {
-    renderedTimelineKey = null;
+    renderedTimelineSignature = null;
     render(currentStatus);
   }
   return !projectionFailed;
@@ -1245,7 +1362,7 @@ function finishTimelinePointerDrag(event: PointerEvent, commit: boolean): void {
   }
 }
 
-function cancelTimelinePointerDrag(): void {
+function cancelTimelinePointerDrag(animate = true): void {
   const drag = timelinePointerDrag;
   if (!drag) {
     clearTimelineDragVisuals();
@@ -1257,6 +1374,7 @@ function cancelTimelinePointerDrag(): void {
     drag,
     transition.visualOrder,
     "Could not cancel timeline drag",
+    animate,
   );
 }
 
@@ -1304,19 +1422,15 @@ function handleHistoryReorderKey(event: KeyboardEvent, id: string): void {
   }
 }
 
-function timelineRenderKey(items: TimelineItem[], historyTotal: number): string {
-  return JSON.stringify([
-    historyTotal,
-    items.map(({ id, text, voice, source, inbox, kind, position }) => [
-      id,
-      text,
-      voice,
-      source,
-      inbox,
-      kind,
-      position,
-    ]),
-  ]);
+function timelineStructureSignature(
+  items: TimelineItem[],
+  historyTotal: number,
+): string {
+  let sig = `${historyTotal}|${items.length}`;
+  for (const item of items) {
+    sig += `|${item.id}:${item.kind}:${item.voice}:${item.source ?? ""}:${item.inbox ?? ""}:${item.text.length}`;
+  }
+  return sig;
 }
 
 type TimelineSection = TimelineItem["kind"];
@@ -1330,46 +1444,233 @@ function requiredTimelineSections(items: TimelineItem[]): TimelineSection[] {
     .filter((section) => present.has(section));
 }
 
-function reconcileTimelineNodes(items: TimelineItem[]): boolean {
-  const rows = [...speechicleList.querySelectorAll<HTMLElement>(".speechicle-item")];
-  const rowsById = new Map(rows.map((row) => [row.dataset.itemId, row]));
-  const dividers = [...speechicleList.querySelectorAll<HTMLElement>(".timeline-divider")];
-  const dividersBySection = new Map(
-    dividers.map((divider) => [divider.dataset.section as TimelineSection, divider]),
-  );
-  const sections = requiredTimelineSections(items);
-  if (
-    rows.length !== items.length ||
-    rowsById.size !== rows.length ||
-    dividersBySection.size !== sections.length ||
-    sections.some((section) => !dividersBySection.has(section)) ||
-    items.some((item) => {
-      const row = rowsById.get(item.id);
-      return !row ||
-        !row.classList.contains(`is-${item.kind}`) ||
-        row.dataset.voice !== item.voice ||
-        row.dataset.source !== (item.source ?? "") ||
-        row.dataset.inbox !== (item.inbox ?? "") ||
-        row.querySelector(".queue-copy p")?.textContent !== item.text;
-    })
-  ) {
-    return false;
+function getOrCreateTimelineDivider(section: TimelineSection): HTMLDivElement {
+  let divider = timelineDividerMap.get(section);
+  if (!divider) {
+    divider = createTimelineDivider(section);
+    timelineDividerMap.set(section, divider);
+  }
+  return divider;
+}
+
+function createDragHandle(refs: TimelineRowRefs): HTMLButtonElement {
+  const dragHandle = document.createElement("button");
+  dragHandle.className = "timeline-drag-handle";
+  dragHandle.type = "button";
+  dragHandle.title = refs.item.kind === "history"
+    ? "Drag to reorder History"
+    : "Drag to reorder waiting speech";
+  dragHandle.innerHTML = '<span aria-hidden="true"></span>';
+  dragHandle.addEventListener("keydown", (event) => {
+    if (refs.item.kind === "history") {
+      handleHistoryReorderKey(event, refs.item.id);
+    } else {
+      handleQueueReorderKey(event, refs.item.id);
+    }
+  });
+  return dragHandle;
+}
+
+function createReplyButton(refs: TimelineRowRefs): HTMLButtonElement {
+  const reply = document.createElement("button");
+  reply.type = "button";
+  reply.className = "speechicle-reply";
+  reply.title = `Reply to ${inboxLabel(refs.item)}`;
+  reply.setAttribute("aria-label", reply.title);
+  reply.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3 2 7l4.5 4M2 7h6a5 5 0 0 1 5 5" /></svg><span>Reply</span>';
+  reply.addEventListener("click", () => openInboxReply(refs.item));
+  return reply;
+}
+
+function createTimelineRow(item: TimelineItem): TimelineRowRefs {
+  const row = document.createElement("div");
+  row.className = `speechicle-item is-${item.kind}`;
+  row.dataset.itemId = item.id;
+  row.dataset.voice = item.voice;
+  row.dataset.source = item.source ?? "";
+  row.dataset.inbox = item.inbox ?? "";
+  const isExpanded = item.id === expandedItemId;
+  if (item.kind === "current") {
+    row.setAttribute("aria-current", "true");
   }
 
-  const insertedSections = new Set<TimelineSection>();
-  let activeSection: TimelineSection | null = null;
-  for (const item of items) {
-    const section = item.kind;
-    if (section !== activeSection) {
-      speechicleList.append(dividersBySection.get(section)!);
-      insertedSections.add(section);
-      activeSection = section;
+  const body = document.createElement("div");
+  body.className = "speechicle-body";
+
+  const speechicle = document.createElement("button");
+  speechicle.className = "speechicle-content";
+  speechicle.type = "button";
+
+  const copy = document.createElement("div");
+  copy.className = "queue-copy";
+  const textEl = document.createElement("p");
+  textEl.textContent = item.text;
+  copy.append(textEl);
+  speechicle.append(copy);
+
+  const meta = document.createElement("div");
+  meta.className = "queue-meta";
+  const inlineVoice = document.createElement("button");
+  inlineVoice.className = "speechicle-voice";
+  inlineVoice.type = "button";
+  inlineVoice.setAttribute("aria-haspopup", "listbox");
+  inlineVoice.setAttribute("aria-expanded", "false");
+  inlineVoice.setAttribute("aria-controls", voiceMenu.id);
+  const sourceEl = document.createElement("span");
+  sourceEl.className = "speechicle-source";
+  sourceEl.textContent = item.source ?? "";
+  sourceEl.classList.toggle("is-hidden", !item.source);
+  const actionEl = document.createElement("span");
+  actionEl.className = "speechicle-status";
+  meta.append(inlineVoice, sourceEl, actionEl);
+
+  const accessibleText = document.createElement("div");
+  accessibleText.id = `speech-full-${item.id}`;
+  accessibleText.className = "sr-only queue-full-text";
+  accessibleText.hidden = !isExpanded;
+  accessibleText.setAttribute("role", "region");
+  accessibleText.textContent = item.text;
+  speechicle.setAttribute("aria-controls", accessibleText.id);
+  speechicle.setAttribute("aria-expanded", String(isExpanded));
+
+  const actions = document.createElement("div");
+  actions.className = "speechicle-actions";
+  const menuButton = document.createElement("button");
+  menuButton.className = "queue-menu-button";
+  menuButton.type = "button";
+  menuButton.setAttribute("aria-haspopup", "dialog");
+  menuButton.setAttribute("aria-expanded", "false");
+  menuButton.innerHTML = '<span aria-hidden="true"></span>';
+  menuButton.setAttribute("aria-controls", queueActionMenu.id);
+  actions.append(menuButton);
+
+  const refs: TimelineRowRefs = {
+    row,
+    item,
+    dragHandle: null,
+    body,
+    speechicle,
+    textEl,
+    meta,
+    inlineVoice,
+    sourceEl,
+    actionEl,
+    replyButton: null,
+    actions,
+    menuButton,
+    accessibleText,
+  };
+
+  inlineVoice.addEventListener("click", () => {
+    toggleMenu({ kind: "voice", itemId: refs.item.id });
+  });
+  menuButton.addEventListener("click", () => {
+    toggleMenu({ kind: "action", itemId: refs.item.id });
+  });
+  speechicle.addEventListener("click", (event) => {
+    if (suppressedSpeechicleClicks.delete(speechicle)) {
+      event.preventDefault();
+      return;
     }
-    speechicleList.append(rowsById.get(item.id)!);
+    if (event.detail > 1) {
+      cancelPendingSpeechicleExpansion();
+      return;
+    }
+    scheduleSpeechicleExpansion(refs.item.id);
+  });
+  // A double-click plays the row from its beginning, Current included
+  speechicle.addEventListener("dblclick", (event) => {
+    event.preventDefault();
+    cancelPendingSpeechicleExpansion();
+    void playTimelineItem(refs.item, undefined, true);
+  });
+
+  if (item.kind !== "current") {
+    refs.dragHandle = createDragHandle(refs);
+    row.append(refs.dragHandle);
   }
-  for (const section of sections) {
-    if (!insertedSections.has(section)) {
-      speechicleList.append(dividersBySection.get(section)!);
+  if (item.inbox) {
+    refs.replyButton = createReplyButton(refs);
+    meta.append(refs.replyButton);
+  }
+  body.append(speechicle, meta);
+  row.classList.toggle("is-expanded", isExpanded);
+  row.append(body, actions, accessibleText);
+  return refs;
+}
+
+function syncTimelineRow(refs: TimelineRowRefs, item: TimelineItem): void {
+  const previous = refs.item;
+  refs.item = item;
+  const { row } = refs;
+  if (previous.kind !== item.kind) {
+    row.classList.remove(`is-${previous.kind}`);
+    row.classList.add(`is-${item.kind}`);
+    if (item.kind === "current") {
+      row.setAttribute("aria-current", "true");
+      if (refs.dragHandle) {
+        refs.dragHandle.remove();
+        refs.dragHandle = null;
+      }
+    } else {
+      row.removeAttribute("aria-current");
+      if (!refs.dragHandle) {
+        refs.dragHandle = createDragHandle(refs);
+        row.prepend(refs.dragHandle);
+      } else {
+        refs.dragHandle.title = item.kind === "history"
+          ? "Drag to reorder History"
+          : "Drag to reorder waiting speech";
+      }
+    }
+  }
+  if (row.dataset.voice !== item.voice) {
+    row.dataset.voice = item.voice;
+  }
+  const sourceValue = item.source ?? "";
+  if (row.dataset.source !== sourceValue) {
+    row.dataset.source = sourceValue;
+    setTextIfChanged(refs.sourceEl, sourceValue);
+    refs.sourceEl.classList.toggle("is-hidden", !item.source);
+  }
+  const inboxValue = item.inbox ?? "";
+  if (row.dataset.inbox !== inboxValue) {
+    row.dataset.inbox = inboxValue;
+    if (item.inbox) {
+      if (!refs.replyButton) {
+        refs.replyButton = createReplyButton(refs);
+        refs.meta.append(refs.replyButton);
+      } else {
+        const title = `Reply to ${inboxLabel(item)}`;
+        refs.replyButton.title = title;
+        setAttrIfChanged(refs.replyButton, "aria-label", title);
+      }
+    } else if (refs.replyButton) {
+      refs.replyButton.remove();
+      refs.replyButton = null;
+    }
+  }
+  if (previous.text !== item.text) {
+    setTextIfChanged(refs.textEl, item.text);
+    setTextIfChanged(refs.accessibleText, item.text);
+  }
+}
+
+function isPureSectionReorder(items: TimelineItem[]): boolean {
+  if (timelineRowMap.size !== items.length) {
+    return false;
+  }
+  for (const item of items) {
+    const refs = timelineRowMap.get(item.id);
+    if (
+      !refs ||
+      refs.item.kind !== item.kind ||
+      refs.item.voice !== item.voice ||
+      refs.item.source !== item.source ||
+      refs.item.inbox !== item.inbox ||
+      refs.item.text !== item.text
+    ) {
+      return false;
     }
   }
   return true;
@@ -1719,16 +2020,21 @@ function updateTimelineDividers(items: TimelineItem[], historyTotal: number): vo
         : historyCount.toLocaleString(),
     ],
   };
-  for (const divider of speechicleList.querySelectorAll<HTMLElement>(".timeline-divider")) {
+  for (const divider of timelineDividerMap.values()) {
+    if (!divider.isConnected) {
+      continue;
+    }
     const section = divider.dataset.section as TimelineSection;
     const [title, count] = labels[section];
-    divider.querySelector<HTMLElement>(".timeline-divider-title")!.textContent = title;
-    divider.querySelector<HTMLElement>(".timeline-divider-count")!.textContent = count;
+    setTextIfChanged(divider.firstElementChild!, title);
+    setTextIfChanged(divider.lastElementChild!, count);
   }
   loadHistoryButton.hidden = historyCount >= historyTotal;
   loadHistoryButton.disabled = historyLoading || timelineMutationBlocked();
-  loadHistoryButton.textContent = historyLoading ? "Loading..." : "Load 50 more";
-  speechicleList.append(loadHistoryButton);
+  setTextIfChanged(loadHistoryButton, historyLoading ? "Loading..." : "Load 50 more");
+  if (speechicleList.lastChild !== loadHistoryButton) {
+    speechicleList.append(loadHistoryButton);
+  }
 }
 
 function createTimelineDivider(section: TimelineSection): HTMLDivElement {
@@ -1773,205 +2079,137 @@ function renderTimeline(items: TimelineItem[], historyTotal: number): void {
   if (failedItemId && !itemIds.has(failedItemId)) {
     failedTimelineMutation = null;
   }
-  // Preserve row nodes across polling so hover, focus, expansion, and in-progress clicks survive
-  const timelineKey = timelineRenderKey(items, historyTotal);
-  if (timelineKey === renderedTimelineKey || reconcileTimelineNodes(items)) {
-    renderedTimelineKey = timelineKey;
+  const signature = timelineStructureSignature(items, historyTotal);
+  if (signature === renderedTimelineSignature) {
     updateTimelineDividers(items, historyTotal);
     updateTimelineRows(items);
     revealCurrentItem();
     return;
   }
-  cancelTimelinePointerDrag();
-  if (openMenu && "itemId" in openMenu) {
-    setOpenMenu(null);
-  }
-  renderedTimelineKey = timelineKey;
 
-  const previousScrollTop = speechicleList.scrollTop;
+  const pureReorder = isPureSectionReorder(items);
+  if (!pureReorder) {
+    cancelTimelinePointerDrag(false);
+    for (const refs of timelineRowMap.values()) {
+      for (const animation of refs.row.getAnimations()) {
+        if (animation.id === "queue-reorder") {
+          animation.cancel();
+        }
+      }
+    }
+    if (openMenu && "itemId" in openMenu) {
+      setOpenMenu(null);
+    }
+  }
+  renderedTimelineSignature = signature;
+
+  if (items.length === 0) {
+    timelineRowMap.clear();
+    if (!timelineEmptyNode) {
+      timelineEmptyNode = document.createElement("div");
+      timelineEmptyNode.className = "queue-empty";
+      timelineEmptyNode.innerHTML = '<span class="empty-check">&#10003;</span><span>No speech yet</span>';
+    }
+    speechicleList.replaceChildren(timelineEmptyNode);
+    return;
+  }
+
   const focusedElement = document.activeElement instanceof HTMLElement
     ? document.activeElement
     : null;
-  const focusedControl = focusedElement?.closest<HTMLElement>(".speechicle-item");
-  const focusedItemId = focusedControl?.dataset.itemId;
-  const focusedControlClass = [
-    "timeline-drag-handle",
-    "speechicle-content",
-    "speechicle-voice",
-    "queue-menu-button",
-  ].find((className) => focusedElement?.classList.contains(className));
-  speechicleList.replaceChildren();
-  if (items.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "queue-empty";
-    empty.innerHTML = '<span class="empty-check">&#10003;</span><span>No speech yet</span>';
-    speechicleList.append(empty);
-    return;
+  const focusedRow = focusedElement?.closest<HTMLElement>(".speechicle-item");
+  const focusedItemId = focusedRow?.dataset.itemId;
+  const focusedWasDragHandle = focusedElement?.classList.contains("timeline-drag-handle") ?? false;
+
+  // Remove obsolete rows from the cache
+  for (const [id, refs] of timelineRowMap) {
+    if (!itemIds.has(id)) {
+      refs.row.remove();
+      timelineRowMap.delete(id);
+    }
   }
 
   const sections = requiredTimelineSections(items);
   const insertedSections = new Set<TimelineSection>();
+  const desiredNodes: Node[] = [];
   for (const item of items) {
     const section = item.kind;
     if (!insertedSections.has(section)) {
-      speechicleList.append(createTimelineDivider(section));
+      desiredNodes.push(getOrCreateTimelineDivider(section));
       insertedSections.add(section);
     }
-
-    const row = document.createElement("div");
-    row.className = "speechicle-item";
-    row.dataset.itemId = item.id;
-    row.dataset.voice = item.voice;
-    row.dataset.source = item.source ?? "";
-    row.dataset.inbox = item.inbox ?? "";
-    const isExpanded = item.id === expandedItemId;
-    row.classList.add(`is-${item.kind}`);
-    if (item.kind === "current") {
-      row.setAttribute("aria-current", "true");
+    let refs = timelineRowMap.get(item.id);
+    if (!refs) {
+      refs = createTimelineRow(item);
+      timelineRowMap.set(item.id, refs);
+    } else {
+      syncTimelineRow(refs, item);
     }
-
-    if (item.kind !== "current") {
-      const dragHandle = document.createElement("button");
-      dragHandle.className = "timeline-drag-handle";
-      dragHandle.type = "button";
-      dragHandle.title = item.kind === "history"
-        ? "Drag to reorder History"
-        : "Drag to reorder waiting speech";
-      dragHandle.innerHTML = '<span aria-hidden="true"></span>';
-      dragHandle.addEventListener("keydown", (event) => {
-        if (item.kind === "history") {
-          handleHistoryReorderKey(event, item.id);
-        } else {
-          handleQueueReorderKey(event, item.id);
-        }
-      });
-      row.append(dragHandle);
-    }
-
-    const body = document.createElement("div");
-    body.className = "speechicle-body";
-
-    const speechicle = document.createElement("button");
-    speechicle.className = "speechicle-content";
-    speechicle.type = "button";
-
-    const copy = document.createElement("div");
-    copy.className = "queue-copy";
-    const text = document.createElement("p");
-    text.textContent = item.text;
-    copy.append(text);
-    speechicle.append(copy);
-
-    const meta = document.createElement("div");
-    meta.className = "queue-meta";
-    const inlineVoice = document.createElement("button");
-    inlineVoice.className = "speechicle-voice";
-    inlineVoice.type = "button";
-    inlineVoice.setAttribute("aria-haspopup", "listbox");
-    inlineVoice.setAttribute("aria-expanded", "false");
-    inlineVoice.setAttribute("aria-controls", voiceMenu.id);
-    inlineVoice.addEventListener("click", () => {
-      toggleMenu({ kind: "voice", itemId: item.id });
-    });
-    const source = document.createElement("span");
-    source.className = "speechicle-source";
-    source.textContent = item.source ?? "";
-    source.classList.toggle("is-hidden", !item.source);
-    const action = document.createElement("span");
-    action.className = "speechicle-status";
-    meta.append(inlineVoice, source, action);
-    if (item.inbox) {
-      const reply = document.createElement("button");
-      reply.type = "button";
-      reply.className = "speechicle-reply";
-      reply.title = `Reply to ${inboxLabel(item)}`;
-      reply.setAttribute("aria-label", reply.title);
-      reply.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3 2 7l4.5 4M2 7h6a5 5 0 0 1 5 5" /></svg><span>Reply</span>';
-      reply.addEventListener("click", () => openInboxReply(item));
-      meta.append(reply);
-    }
-    body.append(speechicle, meta);
-
-    const accessibleText = document.createElement("div");
-    accessibleText.id = `speech-full-${item.id}`;
-    accessibleText.className = "sr-only queue-full-text";
-    accessibleText.hidden = !isExpanded;
-    accessibleText.setAttribute("role", "region");
-    accessibleText.textContent = item.text;
-    speechicle.setAttribute("aria-controls", accessibleText.id);
-    speechicle.setAttribute("aria-expanded", String(isExpanded));
-    speechicle.addEventListener("click", (event) => {
-      if (suppressedSpeechicleClicks.delete(speechicle)) {
-        event.preventDefault();
-        return;
-      }
-      if (event.detail > 1) {
-        cancelPendingSpeechicleExpansion();
-        return;
-      }
-      scheduleSpeechicleExpansion(item.id);
-    });
-    // A double-click plays the row from its beginning, Current included
-    speechicle.addEventListener("dblclick", (event) => {
-      event.preventDefault();
-      cancelPendingSpeechicleExpansion();
-      void playTimelineItem(item, undefined, true);
-    });
-
-    const actions = document.createElement("div");
-    actions.className = "speechicle-actions";
-    const menuButton = document.createElement("button");
-    menuButton.className = "queue-menu-button";
-    menuButton.type = "button";
-    menuButton.setAttribute("aria-haspopup", "dialog");
-    menuButton.setAttribute("aria-expanded", "false");
-    menuButton.innerHTML = '<span aria-hidden="true"></span>';
-    menuButton.setAttribute("aria-controls", queueActionMenu.id);
-    menuButton.addEventListener("click", () => {
-      toggleMenu({ kind: "action", itemId: item.id });
-    });
-    actions.append(menuButton);
-    row.classList.toggle("is-expanded", isExpanded);
-    row.append(body, actions, accessibleText);
-    speechicleList.append(row);
+    desiredNodes.push(refs.row);
   }
   for (const section of sections) {
     if (!insertedSections.has(section)) {
-      speechicleList.append(createTimelineDivider(section));
+      desiredNodes.push(getOrCreateTimelineDivider(section));
     }
   }
-  speechicleList.scrollTop = previousScrollTop;
+  desiredNodes.push(loadHistoryButton);
+
+  // Patch child order in place without detaching unchanged nodes
+  let cursor = speechicleList.firstChild;
+  for (const node of desiredNodes) {
+    if (node === cursor) {
+      cursor = cursor.nextSibling;
+    } else {
+      speechicleList.insertBefore(node, cursor);
+    }
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    cursor.remove();
+    cursor = next;
+  }
+
   updateTimelineDividers(items, historyTotal);
   updateTimelineRows(items);
   revealCurrentItem();
-  if (focusedItemId) {
-    const row = speechicleList.querySelector<HTMLElement>(`[data-item-id="${focusedItemId}"]`);
-    const preferred = focusedControlClass
-      ? row?.querySelector<HTMLButtonElement | HTMLSelectElement>(`.${focusedControlClass}`)
-      : row?.querySelector<HTMLButtonElement>(".speechicle-content");
-    const fallback = row?.querySelector<HTMLButtonElement>(".queue-menu-button");
-    (preferred?.disabled ? fallback : preferred)?.focus({ preventScroll: true });
+  if (focusedItemId && focusedWasDragHandle) {
+    const refs = timelineRowMap.get(focusedItemId);
+    if (refs && !refs.dragHandle) {
+      refs.speechicle.focus({ preventScroll: true });
+    }
   }
 }
 
 function updateTimelineRows(items: TimelineItem[]): void {
   const itemById = new Map(items.map((item) => [item.id, item]));
-  const displayedWaitingRows = [
-    ...speechicleList.querySelectorAll<HTMLElement>(".speechicle-item.is-waiting"),
-  ];
-  const displayedWaitingPositions = new Map(
-    displayedWaitingRows.map((row, index) => [
-      row.dataset.itemId,
-      displayedWaitingRows.length - index,
-    ]),
-  );
+  const displayedWaitingIds: string[] = [];
+  for (
+    let child = speechicleList.firstElementChild;
+    child !== null;
+    child = child.nextElementSibling
+  ) {
+    if (
+      child instanceof HTMLElement &&
+      child.classList.contains("is-waiting") &&
+      child.dataset.itemId
+    ) {
+      displayedWaitingIds.push(child.dataset.itemId);
+    }
+  }
+  const displayedWaitingPositions = new Map<string, number>();
+  for (let index = 0; index < displayedWaitingIds.length; index += 1) {
+    displayedWaitingPositions.set(
+      displayedWaitingIds[index],
+      displayedWaitingIds.length - index,
+    );
+  }
   const pendingId = pendingTimelineMutation?.kind === "play" ||
       pendingTimelineMutation?.kind === "row"
     ? pendingTimelineMutation.item.id
     : null;
   const timelineCommandInFlight = commandPending || pendingTimelineMutation !== null;
-  for (const row of speechicleList.querySelectorAll<HTMLElement>(".speechicle-item")) {
-    const item = itemById.get(row.dataset.itemId ?? "");
+  for (const refs of timelineRowMap.values()) {
+    const item = itemById.get(refs.item.id);
     if (!item) {
       continue;
     }
@@ -1981,58 +2219,44 @@ function updateTimelineRows(items: TimelineItem[]): void {
     );
     const pending = item.id === pendingId ? pendingTimelineMutation : null;
     const failed = item.id === failedTimelineMutation?.id;
-    row.classList.toggle("is-pending", pending !== null);
-    row.classList.toggle("is-error", failed);
-    const speechicle = row.querySelector<HTMLButtonElement>(".speechicle-content");
-    if (speechicle) {
-      speechicle.setAttribute("aria-busy", String(pending !== null));
-      speechicle.setAttribute(
-        "aria-label",
-        speechicleActionLabel(item, row.classList.contains("is-expanded"), reference),
-      );
-    }
-    const dragHandle = row.querySelector<HTMLButtonElement>(".timeline-drag-handle");
-    if (dragHandle) {
-      dragHandle.disabled = timelineCommandInFlight;
-      dragHandle.setAttribute(
+    refs.row.classList.toggle("is-pending", pending !== null);
+    refs.row.classList.toggle("is-error", failed);
+    setAttrIfChanged(refs.speechicle, "aria-busy", String(pending !== null));
+    setAttrIfChanged(
+      refs.speechicle,
+      "aria-label",
+      speechicleActionLabel(item, refs.row.classList.contains("is-expanded"), reference),
+    );
+    if (refs.dragHandle) {
+      refs.dragHandle.disabled = timelineCommandInFlight;
+      setAttrIfChanged(
+        refs.dragHandle,
         "aria-label",
         `Reorder ${reference}. Drag, or use the arrow keys`,
       );
     }
-    const menuButton = row.querySelector<HTMLButtonElement>(".queue-menu-button");
-    const replyButton = row.querySelector<HTMLButtonElement>(".speechicle-reply");
-    if (replyButton) {
-      replyButton.disabled = timelineCommandInFlight;
+    if (refs.replyButton) {
+      refs.replyButton.disabled = timelineCommandInFlight;
     }
-    if (menuButton) {
-      menuButton.disabled = timelineCommandInFlight;
-      menuButton.setAttribute("aria-label", `Actions for ${reference}`);
-      menuButton.setAttribute(
-        "aria-busy",
-        String(pending !== null),
-      );
-    }
-    row.querySelector<HTMLElement>(".queue-full-text")?.setAttribute(
-      "aria-label",
-      `Full text for ${reference}`,
-    );
-    const inlineVoice = row.querySelector<HTMLButtonElement>(".speechicle-voice");
-    if (inlineVoice) {
-      inlineVoice.disabled = timelineCommandInFlight;
-      inlineVoice.textContent = formatVoice(item.voice);
-      inlineVoice.setAttribute("aria-label", `Voice for ${reference}`);
-    }
-    const action = row.querySelector<HTMLElement>(".speechicle-status");
-    if (action) {
-      action.textContent = timelineAction(item, pending, failed);
-      action.classList.toggle("is-hidden", action.textContent === "");
-    }
+    refs.menuButton.disabled = timelineCommandInFlight;
+    setAttrIfChanged(refs.menuButton, "aria-label", `Actions for ${reference}`);
+    setAttrIfChanged(refs.menuButton, "aria-busy", String(pending !== null));
+    setAttrIfChanged(refs.accessibleText, "aria-label", `Full text for ${reference}`);
+    refs.inlineVoice.disabled = timelineCommandInFlight;
+    setTextIfChanged(refs.inlineVoice, formatVoice(item.voice));
+    setAttrIfChanged(refs.inlineVoice, "aria-label", `Voice for ${reference}`);
+    const actionText = timelineAction(item, pending, failed);
+    setTextIfChanged(refs.actionEl, actionText);
+    refs.actionEl.classList.toggle("is-hidden", actionText === "");
   }
   const playbackMenuAction = queueActionMenu.querySelector<HTMLButtonElement>(
     ".queue-menu-action.is-playback",
   );
   if (playbackMenuAction) {
-    playbackMenuAction.textContent = currentStatus.state === "paused" ? "Resume" : "Pause";
+    setTextIfChanged(
+      playbackMenuAction,
+      currentStatus.state === "paused" ? "Resume" : "Pause",
+    );
   }
   for (const action of queueActionMenu.querySelectorAll<HTMLButtonElement>(
     ".queue-menu-action",
@@ -2043,20 +2267,16 @@ function updateTimelineRows(items: TimelineItem[]): void {
 
 function setExpandedItem(id: string | null): void {
   expandedItemId = id;
-  const itemById = new Map(visibleTimelineItems().map((item) => [item.id, item]));
-  for (const row of speechicleList.querySelectorAll<HTMLElement>(".speechicle-item")) {
-    const expanded = row.dataset.itemId === id;
-    row.classList.toggle("is-expanded", expanded);
-    const speechicle = row.querySelector<HTMLButtonElement>(".speechicle-content");
-    const item = itemById.get(row.dataset.itemId ?? "");
-    speechicle?.setAttribute("aria-expanded", String(expanded));
-    if (speechicle && item) {
-      speechicle.setAttribute("aria-label", speechicleActionLabel(item, expanded));
-    }
-    const accessibleText = row.querySelector<HTMLElement>(".queue-full-text");
-    if (accessibleText) {
-      accessibleText.hidden = !expanded;
-    }
+  for (const refs of timelineRowMap.values()) {
+    const expanded = refs.item.id === id;
+    refs.row.classList.toggle("is-expanded", expanded);
+    setAttrIfChanged(refs.speechicle, "aria-expanded", String(expanded));
+    setAttrIfChanged(
+      refs.speechicle,
+      "aria-label",
+      speechicleActionLabel(refs.item, expanded),
+    );
+    refs.accessibleText.hidden = !expanded;
   }
 }
 
@@ -2199,13 +2419,22 @@ async function runTimelineMutation(
       : failureMessage;
   } finally {
     pendingTimelineMutation = null;
-    renderedTimelineKey = null;
+    renderedTimelineSignature = null;
     render(currentStatus);
     if (restoreTimelineFocus) {
       speechicleList.focus({ preventScroll: true });
     }
   }
   return committed;
+}
+
+function applyIncomingStatus(status: RuntimeStatus): void {
+  const adopted = adoptTimelineSnapshot(currentStatus, status);
+  if (statusVisiblyChanged(currentStatus, adopted)) {
+    render(adopted);
+  } else {
+    currentStatus = adopted;
+  }
 }
 
 async function refreshStatus(): Promise<void> {
@@ -2215,7 +2444,7 @@ async function refreshStatus(): Promise<void> {
   }
   try {
     const status = await desktopApi.getStatus();
-    render(adoptTimelineSnapshot(currentStatus, status));
+    applyIncomingStatus(status);
   } catch (error) {
     console.error("Could not read Super Speech status", error);
     render(adoptTimelineSnapshot(currentStatus, {
@@ -2615,6 +2844,7 @@ window.addEventListener("blur", () => {
 
 render(currentStatus);
 if (desktopApi) {
+  desktopApi.onStatusChange?.((status) => applyIncomingStatus(status));
   void desktopApi.getVersions().then(({ app, engine }) => {
     versionLabel.textContent = `App ${app} | Engine ${engine}`;
   }).catch(() => {

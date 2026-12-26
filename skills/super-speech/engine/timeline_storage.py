@@ -311,10 +311,43 @@ class TimelineStorage:
         self.default_voice = default_voice
         self._lock = threading.RLock()
         self._order_cache: dict[Path, list[str]] = {}
+        self._metadata_cache: dict[str, tuple[tuple[int, int] | None, SpeechicleMetadata]] = {}
+        self._sources_dir_mtime_ns: int | None = None
+        self._sources_dir_names: frozenset[str] = frozenset()
+        self._text_cache: dict[Path, tuple[int, int, str]] = {}
+        self._history_path_by_id: dict[str, Path] = {}
+        self._prepared_inventory: dict[Path, SpeechicleFilename] | None = None
         self._history_dirty = True
         self._history_count = 0
         self._history_limit = 0
         self._history_items: list[dict[str, object]] = []
+
+    @staticmethod
+    def _txt_paths(directory: Path) -> list[Path]:
+        try:
+            with os.scandir(directory) as entries:
+                return [
+                    Path(entry.path)
+                    for entry in entries
+                    if entry.name.endswith(".txt")
+                ]
+        except FileNotFoundError:
+            return []
+
+    def read_speech_text(self, path: Path) -> str:
+        """Read speech text with stat-validated caching to avoid redundant disk reads."""
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        with self._lock:
+            cached = self._text_cache.get(path)
+            if cached is not None and cached[0] == key[0] and cached[1] == key[1]:
+                return cached[2]
+        text = path.read_text(encoding="utf-8").strip()
+        with self._lock:
+            if len(self._text_cache) > 1024:
+                self._text_cache.clear()
+            self._text_cache[path] = (key[0], key[1], text)
+        return text
 
     @contextmanager
     def mutation(self, timeout: float | None = 10.0):
@@ -353,38 +386,81 @@ class TimelineStorage:
     def public_id(cls, path: Path) -> str:
         return cls.canonical_filename(path).public_id
 
+    def _source_file_present(self, filename: str) -> bool:
+        try:
+            dir_mtime = self.paths.sources.stat().st_mtime_ns
+        except OSError:
+            return False
+        # Avoid stale negative cache hits within Windows NTFS coarse mtime ticks
+        fresh_mtime = time.time_ns() - dir_mtime <= 50_000_000
+        if not fresh_mtime:
+            with self._lock:
+                if self._sources_dir_mtime_ns == dir_mtime:
+                    return filename in self._sources_dir_names
+        try:
+            with os.scandir(self.paths.sources) as entries:
+                names = frozenset(entry.name for entry in entries)
+        except OSError:
+            return False
+        with self._lock:
+            self._sources_dir_mtime_ns = None if fresh_mtime else dir_mtime
+            self._sources_dir_names = names
+        return filename in names
+
     def metadata(self, public_id: str) -> SpeechicleMetadata:
         """Read optional metadata without making playback depend on it."""
         if not is_public_id(public_id):
             raise ValueError("invalid Speechicle ID")
+        filename = f"{public_id}.json"
+        if not self._source_file_present(filename):
+            return SpeechicleMetadata()
+        source_path = self.paths.sources / filename
         try:
-            payload = json.loads(
-                (self.paths.sources / f"{public_id}.json").read_text(encoding="utf-8")
-            )
+            st = source_path.stat()
+            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        with self._lock:
+            cached = self._metadata_cache.get(public_id)
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
+        if stamp is None:
+            result = SpeechicleMetadata()
+            with self._lock:
+                if len(self._metadata_cache) > 4096:
+                    self._metadata_cache.clear()
+                self._metadata_cache[public_id] = (None, result)
+            return result
+        try:
+            payload = json.loads(source_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return SpeechicleMetadata()
-        if not isinstance(payload, dict):
-            return SpeechicleMetadata()
-        try:
-            if payload.get("version") == 1 and set(payload) == {"version", "source"}:
-                return SpeechicleMetadata(
-                    source=normalize_source_label(payload.get("source"))
-                )
-            if payload.get("version") == 2 and set(payload) == {
-                "version",
-                "source",
-                "inbox",
-            }:
-                inbox = payload.get("inbox")
-                if not stored_inbox_path_is_valid(inbox):
-                    raise ValueError("invalid inbox path")
-                return SpeechicleMetadata(
-                    source=normalize_source_label(payload.get("source")),
-                    inbox=inbox,
-                )
-        except ValueError:
-            pass
-        return SpeechicleMetadata()
+        result = SpeechicleMetadata()
+        if isinstance(payload, dict):
+            try:
+                if payload.get("version") == 1 and set(payload) == {"version", "source"}:
+                    result = SpeechicleMetadata(
+                        source=normalize_source_label(payload.get("source"))
+                    )
+                elif payload.get("version") == 2 and set(payload) == {
+                    "version",
+                    "source",
+                    "inbox",
+                }:
+                    inbox = payload.get("inbox")
+                    if not stored_inbox_path_is_valid(inbox):
+                        raise ValueError("invalid inbox path")
+                    result = SpeechicleMetadata(
+                        source=normalize_source_label(payload.get("source")),
+                        inbox=inbox,
+                    )
+            except ValueError:
+                result = SpeechicleMetadata()
+        with self._lock:
+            if len(self._metadata_cache) > 4096:
+                self._metadata_cache.clear()
+            self._metadata_cache[public_id] = (stamp, result)
+        return result
 
     def _write_metadata(
         self,
@@ -409,6 +485,9 @@ class TimelineStorage:
                 "Speechicle metadata publication",
                 expected_bytes=payload,
             )
+            with self._lock:
+                self._metadata_cache.pop(public_id, None)
+                self._sources_dir_mtime_ns = None
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -438,7 +517,7 @@ class TimelineStorage:
             self.paths.history,
             self.paths.failed,
         ):
-            for path in directory.glob("*.txt"):
+            for path in self._txt_paths(directory):
                 filename = self.canonical_filename(path)
                 if filename.public_id in public_ids:
                     raise RuntimeError(
@@ -456,14 +535,17 @@ class TimelineStorage:
     def find(self, directory: Path, public_id: str) -> Path | None:
         if not is_public_id(public_id):
             return None
-        return next(
-            (
-                path
-                for path in directory.glob("*.txt")
-                if self.canonical_filename(path).public_id == public_id
-            ),
-            None,
-        )
+        if directory == self.paths.history:
+            cached = self._history_path_by_id.get(public_id)
+            if cached is not None and cached.is_file():
+                return cached
+        needle = f"-{public_id}-"
+        for path in self._txt_paths(directory):
+            if needle in path.name and self.canonical_filename(path).public_id == public_id:
+                if directory == self.paths.history:
+                    self._history_path_by_id[public_id] = path
+                return path
+        return None
 
     def _write_order(self, path: Path, ids: list[str], version: int = 2) -> None:
         if not ids:
@@ -539,7 +621,7 @@ class TimelineStorage:
         """Return Queue in saved playback order, then append new files."""
         with self._lock:
             live = {
-                self.public_id(path): path for path in self.paths.queue.glob("*.txt")
+                self.public_id(path): path for path in self._txt_paths(self.paths.queue)
             }
             ordered = []
             for speechicle_id in self._read_order(self.paths.queue_order):
@@ -553,8 +635,9 @@ class TimelineStorage:
         """Return History in its saved display order."""
         with self._lock:
             live = {
-                self.public_id(path): path for path in self.paths.history.glob("*.txt")
+                self.public_id(path): path for path in self._txt_paths(self.paths.history)
             }
+            self._history_path_by_id = dict(live)
             ordered = [
                 live.pop(speechicle_id)
                 for speechicle_id in self._read_order(self.paths.history_order)
@@ -567,20 +650,21 @@ class TimelineStorage:
             return [*missing, *ordered]
 
     def _saved_ids(self, directory: Path, paths: list[Path]) -> list[str]:
-        live = {self.public_id(path) for path in directory.glob("*.txt")}
+        live = {self.public_id(path) for path in self._txt_paths(directory)}
         ids = [self.public_id(path) for path in paths if self.public_id(path) in live]
         return list(dict.fromkeys(ids))
 
     def save_queue_order(self, paths: list[Path] | None = None) -> None:
         with self._lock:
+            live_paths = self._txt_paths(self.paths.queue)
+            live = {self.public_id(path): path for path in live_paths}
             ordered = paths if paths is not None else self.queue_files()
-            ids = self._saved_ids(self.paths.queue, ordered)
+            ids = list(dict.fromkeys(
+                self.public_id(path) for path in ordered if self.public_id(path) in live
+            ))
+            id_set = set(ids)
             missing = sorted(
-                (
-                    path
-                    for path in self.paths.queue.glob("*.txt")
-                    if self.public_id(path) not in ids
-                ),
+                (path for pid, path in live.items() if pid not in id_set),
                 key=self.queue_sort_key,
             )
             self._write_order(
@@ -590,14 +674,16 @@ class TimelineStorage:
 
     def save_history_order(self, paths: list[Path] | None = None) -> None:
         with self._lock:
+            live_paths = self._txt_paths(self.paths.history)
+            live = {self.public_id(path): path for path in live_paths}
+            self._history_path_by_id = dict(live)
             ordered = paths if paths is not None else self.history_files()
-            ids = self._saved_ids(self.paths.history, ordered)
+            ids = list(dict.fromkeys(
+                self.public_id(path) for path in ordered if self.public_id(path) in live
+            ))
+            id_set = set(ids)
             missing = sorted(
-                (
-                    path
-                    for path in self.paths.history.glob("*.txt")
-                    if self.public_id(path) not in ids
-                ),
+                (path for pid, path in live.items() if pid not in id_set),
                 key=self.history_sort_key,
                 reverse=True,
             )
@@ -762,7 +848,7 @@ class TimelineStorage:
         speechicle_id = filename.public_id
         read_failed = False
         try:
-            text = path.read_text(encoding="utf-8").strip()
+            text = self.read_speech_text(path)
         except OSError:
             read_failed = True
             text = str(previous.get(speechicle_id, {}).get("text", ""))
@@ -799,8 +885,10 @@ class TimelineStorage:
         new_items: list[dict[str, object]] = []
         read_failed = False
         for path in reversed(paths):
+            archived_path = self.paths.history / path.name
+            self._history_path_by_id[self.public_id(path)] = archived_path
             item, item_read_failed = self._history_item(
-                self.paths.history / path.name,
+                archived_path,
                 previous,
             )
             new_items.append(item)
@@ -817,15 +905,28 @@ class TimelineStorage:
         with self._lock:
             if self._history_dirty or limit != self._history_limit:
                 history_files = self.history_files()
-                items: list[dict[str, object]] = []
-                read_failed = False
                 previous = {
                     str(item["id"]): item for item in self._history_items
                 }
-                for path in history_files[:limit]:
-                    item, item_read_failed = self._history_item(path, previous)
-                    items.append(item)
-                    read_failed |= item_read_failed
+                if (
+                    not self._history_dirty
+                    and limit > self._history_limit
+                    and len(history_files) == self._history_count
+                    and len(self._history_items) == min(self._history_limit, self._history_count)
+                ):
+                    items = list(self._history_items)
+                    read_failed = False
+                    for path in history_files[len(items) : limit]:
+                        item, item_read_failed = self._history_item(path, previous)
+                        items.append(item)
+                        read_failed |= item_read_failed
+                else:
+                    items = []
+                    read_failed = False
+                    for path in history_files[:limit]:
+                        item, item_read_failed = self._history_item(path, previous)
+                        items.append(item)
+                        read_failed |= item_read_failed
                 self._history_count = len(history_files)
                 self._history_limit = limit
                 self._history_items = items
@@ -1426,7 +1527,21 @@ class TimelineStorage:
                 (self.paths.sources / f"{public_id}.json").unlink(missing_ok=True)
             except OSError:
                 pass
-            self.invalidate_history()
+            self._text_cache.pop(history_item, None)
+            self._metadata_cache.pop(public_id, None)
+            self._sources_dir_mtime_ns = None
+            self._history_path_by_id.pop(public_id, None)
+            if not self._history_dirty:
+                new_items = [
+                    item for item in self._history_items if item["id"] != public_id
+                ]
+                self._history_count = max(0, self._history_count - 1)
+                if len(new_items) < min(self._history_limit, self._history_count):
+                    self.invalidate_history()
+                else:
+                    self._history_items = new_items
+            else:
+                self.invalidate_history()
             return history_item
 
     def reorder_history(self, public_id: str, before_id: str | None, limit: int) -> Path:
@@ -1454,8 +1569,21 @@ class TimelineStorage:
                         f"Destination Speechicle not found in History: {before_id}"
                     )
                 ordered.insert(ordered.index(destination), source)
-            self.save_history_order(ordered)
-            self.invalidate_history()
+            self._write_order(
+                self.paths.history_order,
+                [self.public_id(path) for path in ordered],
+            )
+            if not self._history_dirty and len(ordered) == self._history_count:
+                by_id = {str(item["id"]): item for item in self._history_items}
+                visible_ids = [
+                    self.public_id(path) for path in ordered[: self._history_limit]
+                ]
+                if all(item_id in by_id for item_id in visible_ids):
+                    self._history_items = [by_id[item_id] for item_id in visible_ids]
+                else:
+                    self.invalidate_history()
+            else:
+                self.invalidate_history()
             return source
 
     def waiting_source(
@@ -1991,11 +2119,17 @@ class TimelineStorage:
         return True
 
     def _normalized_order_ids(
-        self, directory: Path, order_path: Path, *, history: bool
+        self,
+        directory: Path,
+        order_path: Path,
+        *,
+        history: bool,
+        inventory: dict[str, Path] | None = None,
     ) -> list[str]:
-        inventory = {
-            self.public_id(path): path for path in directory.glob("*.txt")
-        }
+        if inventory is None:
+            inventory = {
+                self.public_id(path): path for path in self._txt_paths(directory)
+            }
         try:
             payload = json.loads(order_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -2007,8 +2141,9 @@ class TimelineStorage:
         ordered = list(
             dict.fromkeys(public_id for public_id in saved if public_id in inventory)
         )
+        ordered_set = set(ordered)
         missing = sorted(
-            (path for public_id, path in inventory.items() if public_id not in ordered),
+            (path for public_id, path in inventory.items() if public_id not in ordered_set),
             key=self.history_sort_key if history else self.queue_sort_key,
             reverse=history,
         )
@@ -2016,11 +2151,28 @@ class TimelineStorage:
         return [*missing_ids, *ordered] if history else [*ordered, *missing_ids]
 
     def _normalize_orders(self) -> None:
+        inventory = self._prepared_inventory
+        queue_inv: dict[str, Path] | None = None
+        history_inv: dict[str, Path] | None = None
+        if inventory is not None:
+            queue_inv = {}
+            history_inv = {}
+            for path, filename in inventory.items():
+                if path.parent == self.paths.queue:
+                    queue_inv[filename.public_id] = path
+                elif path.parent == self.paths.history:
+                    history_inv[filename.public_id] = path
         queue_ids = self._normalized_order_ids(
-            self.paths.queue, self.paths.queue_order, history=False
+            self.paths.queue,
+            self.paths.queue_order,
+            history=False,
+            inventory=queue_inv,
         )
         history_ids = self._normalized_order_ids(
-            self.paths.history, self.paths.history_order, history=True
+            self.paths.history,
+            self.paths.history_order,
+            history=True,
+            inventory=history_inv,
         )
         self._write_order(self.paths.history_order, history_ids)
         self._write_order(self.paths.queue_order, queue_ids)
@@ -2038,8 +2190,9 @@ class TimelineStorage:
             if recovered == "embed_public_ids":
                 # Embed recovery already checked inventory, orders, and the counter
                 return recovered
+            inventory: dict[Path, SpeechicleFilename] | None = None
             try:
-                self.canonical_inventory()
+                inventory = self.canonical_inventory()
             except RuntimeError:
                 needs_embed = True
             else:
@@ -2066,8 +2219,13 @@ class TimelineStorage:
                     )
                 self._write_intent(migration.intent_payload())
                 self._converge_embed(migration)
-            inventory = self.canonical_inventory()
-            self._normalize_orders()
+                inventory = self.canonical_inventory()
+            assert inventory is not None
+            self._prepared_inventory = inventory
+            try:
+                self._normalize_orders()
+            finally:
+                self._prepared_inventory = None
             self._prepare_sequence_counter(inventory)
             self.paths.legacy_identity_index.unlink(missing_ok=True)
             self.paths.intent.unlink(missing_ok=True)

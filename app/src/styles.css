@@ -1218,6 +1218,7 @@ body[data-state="loading"] .playback-card.is-collapsed:not(.is-expanded) .playba
   min-height: 51px;
   grid-template-columns: 28px minmax(0, 1fr) 28px;
   align-items: stretch;
+  contain: layout style;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--item-bg);

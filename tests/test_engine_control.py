@@ -282,3 +282,96 @@ def test_live_audio_does_not_wait_for_marker_persistence(
 
     assert not playback.paused
     engine.playback_control.detach(playback)
+
+
+def test_control_server_streams_sse_events_and_supports_keepalive(
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import threading
+
+    server = EngineControlServer(
+        tmp_path,
+        123,
+        lambda payload: {"echo": payload.get("command")},
+    )
+    server.start()
+    try:
+        endpoint = json.loads((tmp_path / "control.json").read_text(encoding="utf-8"))
+        # Verify HTTP/1.1 keep-alive reuses a single TCP connection across requests
+        conn = http.client.HTTPConnection("127.0.0.1", endpoint["port"], timeout=2)
+        try:
+            for cmd in ("version", "wake"):
+                body = json.dumps({"command": cmd}).encode("utf-8")
+                conn.request(
+                    "POST",
+                    "/v1/control",
+                    body=body,
+                    headers={
+                        "Authorization": f"Bearer {endpoint['token']}",
+                        "Content-Type": "application/json",
+                        "Content-Length": str(len(body)),
+                    },
+                )
+                resp = conn.getresponse()
+                assert resp.status == 200
+                assert json.loads(resp.read()) == {"result": {"echo": cmd}}
+                assert not resp.will_close
+        finally:
+            conn.close()
+
+        # Verify authenticated SSE stream delivers initial and pushed events immediately
+        server.publish_event(json.dumps({"state": "idle", "timeline_revision": 1}))
+        received: list[dict[str, object]] = []
+
+        def read_events() -> None:
+            sse_conn = http.client.HTTPConnection("127.0.0.1", endpoint["port"], timeout=2)
+            try:
+                sse_conn.request(
+                    "GET",
+                    "/v1/events",
+                    headers={"Authorization": f"Bearer {endpoint['token']}"},
+                )
+                resp = sse_conn.getresponse()
+                assert resp.status == 200
+                while len(received) < 2:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    if line.startswith(b"data: "):
+                        received.append(json.loads(line[6:].decode("utf-8")))
+            finally:
+                sse_conn.close()
+
+        reader = threading.Thread(target=read_events, daemon=True)
+        reader.start()
+        deadline = __import__("time").monotonic() + 2.0
+        while not received and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.01)
+        server.publish_event(json.dumps({"state": "playing", "timeline_revision": 2}))
+        reader.join(timeout=2.0)
+        assert received == [
+            {"state": "idle", "timeline_revision": 1},
+            {"state": "playing", "timeline_revision": 2},
+        ]
+    finally:
+        server.stop()
+
+
+def test_audio_cache_evicts_oldest_entries_beyond_budget() -> None:
+    import numpy as np
+
+    engine = load_engine("super_speech_engine_audio_cache_test")
+    a = np.ones(10, dtype=np.float32)  # 40 bytes
+    b = np.full(10, 2.0, dtype=np.float32)  # 40 bytes
+    c = np.full(10, 3.0, dtype=np.float32)  # 40 bytes
+    cache = engine._AudioCache(max_bytes=80)
+    cache.put("af_heart", "first", a, 24000)
+    cache.put("af_heart", "second", b, 24000)
+    # Touch "first" so "second" becomes LRU
+    assert cache.get("af_heart", "first") == (a, 24000)
+    cache.put("af_heart", "third", c, 24000)
+    assert cache.get("af_heart", "first") == (a, 24000)
+    assert cache.get("af_heart", "second") is None
+    assert cache.get("af_heart", "third") == (c, 24000)
+

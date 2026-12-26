@@ -49,7 +49,12 @@ import {
 } from "../src/runtime";
 import { appendAgentInboxMessage } from "./agent-inbox";
 import { writeTextAtomically } from "./atomic-file";
-import { parsePlaybackControlAck, runEngineControl } from "./engine-control";
+import {
+  clearEngineControlCache,
+  parsePlaybackControlAck,
+  runEngineControl,
+  subscribeEngineEvents,
+} from "./engine-control";
 import {
   MUTE_MICROPHONE,
   WAIT_FOR_QUIET,
@@ -107,6 +112,15 @@ let windowStateSaveTimer: NodeJS.Timeout | null = null;
 let windowStateWrite = Promise.resolve();
 let quitCleanupStarted = false;
 let inboxMessageWrite = Promise.resolve();
+let eventStream: { pid: number; close: () => void } | null = null;
+let cachedModels: { dir: string; installed: boolean; checkedAt: number } | null = null;
+let cachedStatusFile: {
+  path: string;
+  mtimeMs: number;
+  size: number;
+  snapshot: unknown;
+} | null = null;
+let cachedEngineVersion: { pid: number; version: string } | null = null;
 
 interface EngineLaunch {
   command: string;
@@ -163,10 +177,20 @@ function modelDirectory(): string {
 }
 
 function modelsInstalled(models: string): boolean {
-  return (
+  const now = Date.now();
+  if (
+    cachedModels &&
+    cachedModels.dir === models &&
+    cachedModels.installed &&
+    now - cachedModels.checkedAt < 30_000
+  ) {
+    return true;
+  }
+  const installed =
     fileExceeds(path.join(models, "kokoro-v1.0.onnx"), MODEL_MIN_BYTES) &&
-    fileExceeds(path.join(models, "voices-v1.0.bin"), VOICES_MIN_BYTES)
-  );
+    fileExceeds(path.join(models, "voices-v1.0.bin"), VOICES_MIN_BYTES);
+  cachedModels = { dir: models, installed, checkedAt: now };
+  return installed;
 }
 
 function engineLaunch(): EngineLaunch | null {
@@ -226,10 +250,103 @@ function engineIsRunning(base: string, status: EngineProcessStatus | null): bool
 }
 
 function readStatusSnapshot(base: string): unknown {
+  const filePath = path.join(base, "status.json");
   try {
-    return JSON.parse(readFileSync(path.join(base, "status.json"), "utf8"));
+    const stats = statSync(filePath);
+    if (
+      cachedStatusFile &&
+      cachedStatusFile.path === filePath &&
+      cachedStatusFile.mtimeMs === stats.mtimeMs &&
+      cachedStatusFile.size === stats.size
+    ) {
+      return cachedStatusFile.snapshot;
+    }
+    const snapshot = JSON.parse(readFileSync(filePath, "utf8"));
+    cachedStatusFile = {
+      path: filePath,
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      snapshot,
+    };
+    return snapshot;
   } catch {
+    cachedStatusFile = null;
     return null;
+  }
+}
+
+function closeEventStream(): void {
+  if (eventStream) {
+    const active = eventStream;
+    eventStream = null;
+    active.close();
+  }
+}
+
+function pushStatusToWindow(status: RuntimeStatus): void {
+  refreshTrayMenu(status);
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(IPC_CHANNELS.statusChanged, status);
+  }
+}
+
+function ensureEngineEventStream(enginePid: number): void {
+  if (quitting || eventStream?.pid === enginePid) {
+    return;
+  }
+  closeEventStream();
+  const base = runtimeDir();
+  const subscription = subscribeEngineEvents(
+    base,
+    enginePid,
+    (rawSnapshot) => {
+      if (quitting || eventStream?.pid !== enginePid) {
+        return;
+      }
+      const parsed = parseEngineStatus(rawSnapshot);
+      if (!parsed || parsed.engine_pid !== enginePid) {
+        return;
+      }
+      const ownedProcess = ownedEngine?.child.exitCode === null ? ownedEngine : null;
+      if (ownedProcess && ownedProcess.child.pid !== enginePid) {
+        return;
+      }
+      lastEngineStatus = parsed;
+      const engineRunning = parsed.state !== "stopped";
+      if (engineRunning && parsed.state !== "loading") {
+        if (ownedProcess) {
+          ownedProcess.readyAt ??= Date.now();
+          if (Date.now() - ownedProcess.readyAt >= ENGINE_STABLE_AFTER_MS) {
+            engineRestartFailures = 0;
+          }
+        } else {
+          engineRestartFailures = 0;
+        }
+      }
+      const installed = modelsInstalled(modelDirectory());
+      const state = runtimeStateForSnapshot(
+        installed,
+        engineRunning,
+        engineRunning ? parsed.state : undefined,
+      );
+      const runtimeStatus = runtimeStatusFromEngine(parsed, {
+        state,
+        updated_at: parsed.updated_at,
+        engine_pid: engineRunning ? parsed.engine_pid : null,
+        engine_running: engineRunning,
+        installed,
+      });
+      pushStatusToWindow(runtimeStatus);
+    },
+    () => {
+      if (eventStream?.pid === enginePid) {
+        eventStream = null;
+        clearEngineControlCache(base);
+      }
+    },
+  );
+  if (subscription) {
+    eventStream = { pid: enginePid, close: subscription.close };
   }
 }
 
@@ -305,13 +422,19 @@ function getStatus(): RuntimeStatus {
     engineRunning ? engine?.state : recoveryVisible ? "loading" : undefined,
   );
   const timeline = statusUnavailable ? null : engine;
+  const resolvedPid = engineRunning
+    ? (timeline?.engine_pid ?? ownedProcess?.child.pid ?? null)
+    : null;
+  if (engineRunning && resolvedPid !== null) {
+    ensureEngineEventStream(resolvedPid);
+  } else if (!engineRunning && eventStream) {
+    closeEventStream();
+  }
 
   return runtimeStatusFromEngine(timeline, {
     state,
     updated_at: engine?.updated_at ?? 0,
-    engine_pid: engineRunning
-      ? (timeline?.engine_pid ?? ownedProcess?.child.pid ?? null)
-      : null,
+    engine_pid: resolvedPid,
     engine_running: engineRunning,
     installed,
   });
@@ -355,7 +478,22 @@ function runEngineCommand(...arguments_: string[]): Promise<string> {
 
 function runtimeMutationResult(
   result: TimelineMutationResult,
+  enginePid: number,
 ): TimelineMutationResult<RuntimeStatus> {
+  if (result.snapshot.engine_pid === enginePid) {
+    lastEngineStatus = result.snapshot;
+    const installed = modelsInstalled(modelDirectory());
+    const engineRunning = result.snapshot.state !== "stopped";
+    const snapshot = runtimeStatusFromEngine(result.snapshot, {
+      state: runtimeStateForSnapshot(installed, engineRunning, result.snapshot.state),
+      updated_at: result.snapshot.updated_at,
+      engine_pid: engineRunning ? enginePid : null,
+      engine_running: engineRunning,
+      installed,
+    });
+    refreshTrayMenu(snapshot);
+    return { ...result, snapshot };
+  }
   const runtime = getStatus();
   const snapshot = runtimeStatusForMutationSnapshot(result.snapshot, runtime);
   return { ...result, snapshot };
@@ -382,7 +520,7 @@ async function mutateTimeline(
   if (!mutation) {
     throw new Error("Invalid timeline mutation");
   }
-  const { result: value } = await controlEngine({ command: "mutate", mutation });
+  const { enginePid, result: value } = await controlEngine({ command: "mutate", mutation });
   const result = parseTimelineMutationResult(value);
   if (!result) {
     throw new Error("Engine protocol error: incomplete timeline mutation result");
@@ -390,17 +528,29 @@ async function mutateTimeline(
   if (!mutationResultMatchesRequest(mutation, result)) {
     throw new Error("Engine protocol error: timeline mutation did not confirm the selected ID");
   }
-  return runtimeMutationResult(result);
+  return runtimeMutationResult(result, enginePid);
 }
 
 async function loadHistory(limit: unknown): Promise<RuntimeStatus> {
   if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 50 || limit > 1_000_000) {
     throw new Error("Invalid History limit");
   }
-  const { result } = await controlEngine({ command: "history", limit });
+  const { enginePid, result } = await controlEngine({ command: "history", limit });
   const snapshot = parseEngineStatus(result);
   if (!snapshot) {
     throw new Error("Invalid History snapshot");
+  }
+  if (snapshot.engine_pid === enginePid) {
+    lastEngineStatus = snapshot;
+    const installed = modelsInstalled(modelDirectory());
+    const engineRunning = snapshot.state !== "stopped";
+    return runtimeStatusFromEngine(snapshot, {
+      state: runtimeStateForSnapshot(installed, engineRunning, snapshot.state),
+      updated_at: snapshot.updated_at,
+      engine_pid: engineRunning ? enginePid : null,
+      engine_running: engineRunning,
+      installed,
+    });
   }
   return runtimeStatusForMutationSnapshot(snapshot, getStatus());
 }
@@ -430,6 +580,35 @@ function sendInboxMessage(speechicleId: unknown, text: unknown): Promise<void> {
 }
 
 async function getVersions(): Promise<VersionInfo> {
+  const status = getStatus();
+  if (status.engine_pid !== null && cachedEngineVersion?.pid === status.engine_pid) {
+    return { app: app.getVersion(), engine: cachedEngineVersion.version };
+  }
+  // Prefer the already-running engine's control endpoint to avoid spawning a second frozen process
+  const deadline = Date.now() + 5_000;
+  while (!quitting && Date.now() < deadline) {
+    const current = getStatus();
+    if (current.engine_running && current.engine_pid !== null) {
+      try {
+        const version = await runEngineControl(
+          runtimeDir(),
+          current.engine_pid,
+          { command: "version" },
+          2_000,
+        );
+        if (typeof version === "string" && version.length > 0) {
+          cachedEngineVersion = { pid: current.engine_pid, version };
+          return { app: app.getVersion(), engine: version };
+        }
+      } catch {
+        // Control server may still be starting during early loading
+      }
+    }
+    if (!engineStartPromise && !ownedEngine && !current.engine_running) {
+      break;
+    }
+    await delay(50);
+  }
   const engine = await runEngineCommand("--version").catch(() => "unavailable");
   return { app: app.getVersion(), engine };
 }
@@ -594,6 +773,62 @@ async function startEngineOnce(): Promise<void> {
   mkdirSync(path.join(base, "spoken"), { recursive: true });
   mkdirSync(path.join(base, "failed"), { recursive: true });
   const launch = engineLaunch();
+
+  const storedSnapshot = readStatusSnapshot(base);
+  const storedEngine = parseEngineStatus(storedSnapshot);
+  const storedProcess = parseEngineProcessStatus(storedSnapshot);
+  let externalCompatible = false;
+  if (engineIsRunning(base, storedProcess)) {
+    if (storedEngine) {
+      externalCompatible = true;
+    } else {
+      await stopIncompatibleEngine(base);
+      if (quitting) {
+        return;
+      }
+    }
+  }
+  if (
+    !externalCompatible &&
+    ownedEngine?.child.exitCode !== null &&
+    launch &&
+    modelsInstalled(modelDirectory()) &&
+    !quitting
+  ) {
+    const logDescriptor = openSync(path.join(base, "engine.log"), "a");
+    try {
+      const child = spawn(launch.command, [...launch.args, "serve"], {
+        env: {
+          ...process.env,
+          SUPER_SPEECH_HOME: base,
+          SUPER_SPEECH_MODEL_DIR: modelDirectory(),
+        },
+        windowsHide: true,
+        stdio: ["ignore", logDescriptor, logDescriptor],
+      });
+      const engine: OwnedEngine = {
+        child,
+        startedAt: Date.now(),
+        readyAt: null,
+        terminationRequestedAt: null,
+      };
+      ownedEngine = engine;
+      const restartAfterUnexpectedExit = () => {
+        if (ownedEngine !== engine) {
+          return;
+        }
+        ownedEngine = null;
+        scheduleEngineRestart();
+      };
+      child.once("error", restartAfterUnexpectedExit);
+      child.once("exit", restartAfterUnexpectedExit);
+    } finally {
+      closeSync(logDescriptor);
+    }
+  }
+
+  // Yield so createWindow() and createTray() run before optional skill hashing
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const previousAgentSkills = previousAgentSkillInstall(base);
   let agentSkills = previousAgentSkills;
   try {
@@ -602,59 +837,6 @@ async function startEngineOnce(): Promise<void> {
     console.error("Could not synchronize the optional agent skill", error);
   }
   await writeInstallManifest(base, launch, agentSkills);
-
-  const storedSnapshot = readStatusSnapshot(base);
-  const storedEngine = parseEngineStatus(storedSnapshot);
-  const storedProcess = parseEngineProcessStatus(storedSnapshot);
-  if (engineIsRunning(base, storedProcess)) {
-    if (storedEngine) {
-      return;
-    }
-    await stopIncompatibleEngine(base);
-    if (quitting) {
-      return;
-    }
-  }
-  if (ownedEngine?.child.exitCode === null) {
-    return;
-  }
-  if (!launch || !modelsInstalled(modelDirectory())) {
-    return;
-  }
-  if (quitting) {
-    return;
-  }
-
-  const logDescriptor = openSync(path.join(base, "engine.log"), "a");
-  try {
-    const child = spawn(launch.command, [...launch.args, "serve"], {
-      env: {
-        ...process.env,
-        SUPER_SPEECH_HOME: base,
-        SUPER_SPEECH_MODEL_DIR: modelDirectory(),
-      },
-      windowsHide: true,
-      stdio: ["ignore", logDescriptor, logDescriptor],
-    });
-    const engine: OwnedEngine = {
-      child,
-      startedAt: Date.now(),
-      readyAt: null,
-      terminationRequestedAt: null,
-    };
-    ownedEngine = engine;
-    const restartAfterUnexpectedExit = () => {
-      if (ownedEngine !== engine) {
-        return;
-      }
-      ownedEngine = null;
-      scheduleEngineRestart();
-    };
-    child.once("error", restartAfterUnexpectedExit);
-    child.once("exit", restartAfterUnexpectedExit);
-  } finally {
-    closeSync(logDescriptor);
-  }
 }
 
 function engineCanRecover(installed: boolean): boolean {
@@ -744,6 +926,7 @@ function stopOwnedEngine(): void {
 // A killed engine skips its cleanup, including unmuting microphones it muted,
 // so quitting asks it to exit first and kills it only if it does not
 async function shutDownOwnedEngine(): Promise<void> {
+  closeEventStream();
   const engine = ownedEngine;
   const pid = engine?.child.pid;
   if (engine && pid !== undefined && engine.child.exitCode === null) {
@@ -754,6 +937,9 @@ async function shutDownOwnedEngine(): Promise<void> {
       await writeTextAtomically(
         path.join(runtimeDir(), "INTERRUPT"),
         JSON.stringify({ engine_pid: pid }),
+      );
+      void runEngineControl(runtimeDir(), pid, { command: "wake" }, 300).catch(
+        () => undefined,
       );
       await Promise.race([exited, delay(ENGINE_SHUTDOWN_TIMEOUT_MS)]);
     } catch (error) {
@@ -1121,13 +1307,13 @@ if (!hasSingleInstanceLock) {
   app.on("window-all-closed", () => {
     // The tray owns the app lifetime
   });
-  void app.whenReady().then(async () => {
+  void app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     registerIpc();
-    await startEngine();
-    startEngineHealthMonitor();
     createWindow();
     createTray();
+    void startEngine();
+    startEngineHealthMonitor();
     if (smokeTest) {
       runSmokeTest();
     }
