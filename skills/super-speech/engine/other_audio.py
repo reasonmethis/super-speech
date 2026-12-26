@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Protocol
 
@@ -23,11 +24,13 @@ POLL_INTERVAL_S = 0.05
 STILL_PLAYING_S = 0.2
 # About -50 dBFS; a session below it counts as silent
 SILENCE_PEAK = 0.003
+# The reads that `loudness` looks back over, about one second of them
+LOUDNESS_READS = 20
 
 
 class OtherAudio(Protocol):
-    def playing(self) -> bool:
-        """Return whether any other app is producing sound right now."""
+    def peak(self) -> float:
+        """Return the level of the loudest other app right now, from 0 to 1."""
 
 
 class OtherAudioMonitor:
@@ -55,6 +58,7 @@ class OtherAudioMonitor:
         # When the sound last heard began; pauses shorter than QUIET_S do not end it
         self._heard_since = -float("inf")
         self._last_heard = -float("inf")
+        self._peaks: deque[float] = deque(maxlen=LOUDNESS_READS)
         self._read_failed = False
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
@@ -94,6 +98,10 @@ class OtherAudioMonitor:
             and self._last_heard - self._heard_since >= QUIET_S
         )
 
+    def loudness(self) -> float:
+        """Return the loudest level other apps reached in about the last second."""
+        return max(tuple(self._peaks), default=0.0)
+
     def _run(self) -> None:
         while not self._stopping.wait(self._poll_interval):
             self.sample()
@@ -106,7 +114,7 @@ class OtherAudioMonitor:
         if self._sampling_since is None:
             self._sampling_since = time.monotonic()
         try:
-            playing = self._other_audio.playing()
+            peak = self._other_audio.peak()
         except OSError as error:
             # A failed read counts as quiet, so a broken meter never blocks speech
             if not self._read_failed:
@@ -114,7 +122,8 @@ class OtherAudioMonitor:
             self._read_failed = True
             return
         self._read_failed = False
-        if playing:
+        self._peaks.append(peak)
+        if peak > SILENCE_PEAK:
             now = time.monotonic()
             if now - self._last_heard >= QUIET_S:
                 self._heard_since = now
@@ -135,7 +144,7 @@ class WindowsOtherAudio:
         self._own_process_id = own_process_id
         self._com_threads = threading.local()
 
-    def playing(self) -> bool:
+    def peak(self) -> float:
         # Setting up COM costs most of a read, so each thread does it once and
         # keeps it; the monitor's thread lasts as long as the engine
         if not getattr(self._com_threads, "joined", False):
@@ -145,13 +154,13 @@ class WindowsOtherAudio:
         try:
             devices = windows_audio.active_devices(enumerator, windows_audio.E_RENDER)
             try:
-                return any(self._device_playing(device) for device in devices)
+                return max(map(self._device_peak, devices), default=0.0)
             finally:
                 devices.close()
         finally:
             windows_audio.release(enumerator)
 
-    def _device_playing(self, device: int) -> bool:
+    def _device_peak(self, device: int) -> float:
         manager = windows_audio.activate(device, _IID_IAUDIO_SESSION_MANAGER2)
         try:
             sessions = windows_audio.out_pointer(
@@ -160,6 +169,7 @@ class WindowsOtherAudio:
             try:
                 count = ctypes.c_int()
                 windows_audio.call(sessions, 3, windows_audio.PVOID)(ctypes.byref(count))
+                loudest = 0.0
                 for index in range(count.value):
                     session = windows_audio.out_pointer(
                         lambda out: windows_audio.call(
@@ -167,17 +177,16 @@ class WindowsOtherAudio:
                         )(index, out)
                     )
                     try:
-                        if self._session_playing(session):
-                            return True
+                        loudest = max(loudest, self._session_peak(session))
                     finally:
                         windows_audio.release(session)
-                return False
+                return loudest
             finally:
                 windows_audio.release(sessions)
         finally:
             windows_audio.release(manager)
 
-    def _session_playing(self, session: int) -> bool:
+    def _session_peak(self, session: int) -> float:
         control = windows_audio.query_interface(session, _IID_IAUDIO_SESSION_CONTROL2)
         try:
             process_id = wintypes.DWORD()
@@ -185,12 +194,12 @@ class WindowsOtherAudio:
         finally:
             windows_audio.release(control)
         if process_id.value == self._own_process_id:
-            return False
+            return 0.0
         meter = windows_audio.query_interface(session, _IID_IAUDIO_METER_INFORMATION)
         try:
             peak = ctypes.c_float()
             windows_audio.call(meter, 3, windows_audio.PVOID)(ctypes.byref(peak))
-            return peak.value > SILENCE_PEAK
+            return peak.value
         finally:
             windows_audio.release(meter)
 

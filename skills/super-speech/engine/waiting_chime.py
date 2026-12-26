@@ -1,7 +1,8 @@
-"""Play one soft chime when another app's sound starts to hold speech back.
+"""Play a soft chime when another app's sound holds speech back.
 
 Someone who watches a film or listens to music cannot see that a reply is
-waiting for quiet. The chime says so once, and they pause the film or go on.
+waiting for quiet. The chime says so, as loud as the film is at that moment,
+and once more if speech still waits. They pause the film or go on.
 
 `WaitingChime` decides when to sound and `ChimePlayer` makes the sound. The
 engine's own process plays it, so `other_audio` does not mistake it for another
@@ -19,9 +20,13 @@ from typing import Any, NamedTuple, Protocol
 from pauseable_audio import PauseableAudio
 
 SAMPLE_RATE = 24_000
-# About -12 dBFS at the loudest sample, whatever the voice's level is. Films keep
-# most of their energy below these notes, so they carry without being loud.
-PEAK = 0.25
+# The chime's loudest sample equals the other app's, within these limits. Films
+# keep most of their energy below these notes, so an equal peak stands out.
+SOFTEST_PEAK = 0.1
+LOUDEST_PEAK = 0.6
+# How often a wait chimes, and how long after the first time
+CHIMES_PER_WAIT = 2
+CHIME_AGAIN_S = 10.0
 ATTACK_S = 0.012
 FADE_OUT_S = 0.12
 # A device that takes no audio at first must not sound the chime much later
@@ -43,7 +48,7 @@ PARTIALS = (Partial(1, 1.0, 0.11), Partial(4, 0.18, 0.03))
 LENGTH_S = 0.5
 
 
-def render_chime() -> Any:
+def render_chime(peak: float) -> Any:
     """Return the chime as mono float32 samples at `SAMPLE_RATE`."""
     import numpy as np
 
@@ -61,7 +66,7 @@ def render_chime() -> Any:
             )
     left = (LENGTH_S - times) / FADE_OUT_S
     audio *= np.sin(np.minimum(left, 1.0) * np.pi / 2) ** 2
-    return (audio * PEAK / np.abs(audio).max()).astype(np.float32)
+    return (audio * peak / np.abs(audio).max()).astype(np.float32)
 
 
 class ChimePlayer:
@@ -78,11 +83,14 @@ class ChimePlayer:
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def start(self) -> None:
+    def start(self, peak: float) -> None:
         self.stop()
         self._stopping.clear()
         self._thread = threading.Thread(
-            target=self._play, name="super-speech-waiting-chime", daemon=True
+            target=self._play,
+            args=(peak,),
+            name="super-speech-waiting-chime",
+            daemon=True,
         )
         self._thread.start()
 
@@ -95,11 +103,11 @@ class ChimePlayer:
             self._thread.join()
             self._thread = None
 
-    def _play(self) -> None:
+    def _play(self, peak: float) -> None:
         try:
             import sounddevice as sd
 
-            playback = PauseableAudio(render_chime(), sd.CallbackStop)
+            playback = PauseableAudio(render_chime(peak), sd.CallbackStop)
 
             def output_callback(outdata, frames, time_info, status):
                 try:
@@ -122,7 +130,10 @@ class ChimePlayer:
                 stream.start()
                 deadline = time.monotonic() + PLAY_LIMIT_S
                 while not playback.done.wait(0.02):
-                    if self._stopping.is_set() or time.monotonic() >= deadline:
+                    late = time.monotonic() >= deadline
+                    if late:
+                        self._log("waiting chime given up: the device was too slow")
+                    if late or self._stopping.is_set():
                         stream.abort()
                         break
             finally:
@@ -133,7 +144,7 @@ class ChimePlayer:
 
 
 class Player(Protocol):
-    def start(self) -> None: ...
+    def start(self, peak: float) -> None: ...
 
     def cut(self) -> None: ...
 
@@ -141,10 +152,10 @@ class Player(Protocol):
 
 
 class WaitingChime:
-    """Sound at most once in each wait.
+    """Sound at most `CHIMES_PER_WAIT` times in each wait.
 
     A wait lasts until speech starts or the queue empties, so a Speechicle that
-    joins the queue, or takes over from a skipped one, does not sound again.
+    joins the queue, or takes over from a skipped one, does not start over.
     """
 
     def __init__(
@@ -157,15 +168,22 @@ class WaitingChime:
         self._player = player
         self._enabled = enabled
         self._log = log
-        self._wait_sounded = False
+        # When this wait chimed
+        self._chimed: list[float] = []
 
-    def held(self, name: str | None) -> None:
-        """Sound unless this wait already did; only another app's sound holds `name`."""
-        if self._wait_sounded or not self._enabled():
+    def held(self, name: str | None, loudness: float) -> None:
+        """Sound if this wait is due for it; only another app's sound holds `name`."""
+        now = time.monotonic()
+        due = not self._chimed or (
+            len(self._chimed) < CHIMES_PER_WAIT
+            and now - self._chimed[-1] >= CHIME_AGAIN_S
+        )
+        if not due or not self._enabled():
             return
-        self._wait_sounded = True
-        self._log(f"waiting chime for {name}")
-        self._player.start()
+        self._chimed.append(now)
+        peak = min(max(loudness, SOFTEST_PEAK), LOUDEST_PEAK)
+        self._log(f"waiting chime for {name} at {peak:.2f}")
+        self._player.start(peak)
 
     def hush(self) -> None:
         """Cut off a chime that is still sounding, for dictation or Pause."""
@@ -176,8 +194,8 @@ class WaitingChime:
 
     def speech_starting(self) -> None:
         self._player.stop()
-        self._wait_sounded = False
+        self._chimed.clear()
 
     def queue_emptied(self) -> None:
         self._player.cut()
-        self._wait_sounded = False
+        self._chimed.clear()

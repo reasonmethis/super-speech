@@ -16,11 +16,11 @@ class FakeOtherAudio:
         self.error: OSError | None = None
         self.reads = 0
 
-    def playing(self) -> bool:
+    def peak(self) -> float:
         self.reads += 1
         if self.error is not None:
             raise self.error
-        return self.sound
+        return 0.5 if self.sound else 0.0
 
 
 def wait_until(condition, timeout: float = 2.0) -> None:
@@ -104,4 +104,4 @@ def test_a_failing_meter_counts_as_quiet_and_is_logged_once(short_quiet: float) 
 def test_windows_meters_can_be_read_without_counting_this_process() -> None:
     meter = other_audio.system_other_audio(os.getpid())
     assert meter is not None
-    assert isinstance(meter.playing(), bool)
+    assert 0.0 <= meter.peak() <= 1.0
