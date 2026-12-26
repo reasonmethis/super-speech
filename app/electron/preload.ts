@@ -3,6 +3,9 @@ import { IPC_CHANNELS, type DesktopApi } from "../src/runtime";
 
 const api: DesktopApi = {
   getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getStatus),
+  onStatusChange: (listener) => {
+    ipcRenderer.on(IPC_CHANNELS.statusChanged, (_event, status) => listener(status));
+  },
   loadHistory: (limit) => ipcRenderer.invoke(IPC_CHANNELS.loadHistory, limit),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.getVersions),
   setPaused: (paused) => ipcRenderer.invoke(IPC_CHANNELS.setPaused, paused),

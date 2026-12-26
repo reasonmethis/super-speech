@@ -3,9 +3,11 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 from collections.abc import Callable
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal, Protocol
@@ -16,6 +18,38 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 
 ControlHandler = Callable[[dict[str, object]], object]
 PlaybackState = Literal["idle", "paused", "playing"]
+
+
+def wake_engine(base: Path) -> None:
+    """Hint that a CLI command is on disk. The normal poll covers lost hints."""
+    try:
+        endpoint = json.loads((base / CONTROL_ENDPOINT_FILENAME).read_text(encoding="utf-8"))
+        if not isinstance(endpoint, dict) or endpoint.get("version") != CONTROL_PROTOCOL_VERSION:
+            return
+        pid = endpoint.get("engine_pid")
+        if type(pid) is not int or pid <= 0 or pid == os.getpid():
+            return
+        owner = json.loads((base / "storage-ready.json").read_text(encoding="utf-8"))
+        if owner != {"engine_pid": pid}:
+            return
+        port, token = endpoint.get("port"), endpoint.get("token")
+        if type(port) is not int or not 0 < port <= 65535:
+            return
+        if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
+            return
+        # Connect directly to loopback so a configured HTTP proxy never sees the token
+        connection = HTTPConnection("127.0.0.1", port, timeout=0.05)
+        try:
+            connection.request(
+                "POST", "/v1/control", b'{"command":"wake"}',
+                {"Authorization": f"Bearer {token}"},
+            )
+            with connection.getresponse():
+                pass
+        finally:
+            connection.close()
+    except (OSError, ValueError, HTTPException):
+        pass
 
 
 class PauseablePlayback(Protocol):

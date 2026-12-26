@@ -11,6 +11,50 @@ import speech_synthesizer
 from speech_synthesizer import SpeechSynthesizer
 
 
+def test_replay_reuses_only_matching_samples_and_evicts_by_bytes(monkeypatch):
+    monkeypatch.setattr(speech_synthesizer, "REPLAY_BYTES", 16)
+    kokoro = Mock()
+    kokoro.create.side_effect = lambda text, **_: (
+        np.ones(len(text), dtype=np.float32), 24000
+    )
+    synth = SpeechSynthesizer(kokoro, Path("models"))
+
+    def render(text, voice="af_heart", speed=1, lang="en-us"):
+        return synth.create(text, voice=voice, speed=speed, lang=lang)
+
+    first, _ = render("AB")
+    render("CD")
+    assert render("AB")[0] is first
+    render("EF")
+    assert render("AB")[0] is first
+    render("Too large")
+    assert render("AB")[0] is first
+    render("CD")
+    assert kokoro.create.call_count == 5
+    render("CD", voice="af_bella")
+    render("CD", voice="af_bella", speed=2)
+    render("CD", voice="af_bella", speed=2, lang="en-gb")
+    assert kokoro.create.call_count == 8
+
+
+def test_replay_never_caches_failure_or_empty_audio():
+    kokoro = Mock()
+    kokoro.create.side_effect = [
+        RuntimeError("busy"),
+        (np.zeros(0, dtype=np.float32), 24000),
+        (np.ones(100, dtype=np.float32)[:3], 22050),
+    ]
+    synth = SpeechSynthesizer(kokoro, Path("models"))
+    options = dict(voice="af_heart", speed=1, lang="en-us")
+    with pytest.raises(RuntimeError, match="busy"):
+        synth.create("Hello", **options)
+    assert not synth.create("Hello", **options)[0].size
+    samples, rate = synth.create("Hello", **options)
+    assert samples.base is None
+    assert synth.create("Hello", **options)[0] is samples
+    assert rate == 22050
+
+
 def test_voice_families_share_the_sample_output_contract(monkeypatch):
     import sherpa_onnx
 
@@ -76,9 +120,9 @@ def test_phonon_limits_gain_across_the_whole_piece(monkeypatch):
     synthesizer.phonon = Mock(sample_rate=24000)
     quiet = np.array([-0.08, 0, 0.04], dtype=np.float32)
     synthesizer.phonon.synth.return_value = quiet
-    reference, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    reference, _ = synthesizer.create_phonon("Hello")
     synthesizer.phonon.synth.return_value = quiet * 10
-    samples, _ = synthesizer.create("Hello", voice="phonon_default", speed=1, lang="en-us")
+    samples, _ = synthesizer.create_phonon("Hello")
     np.testing.assert_allclose(samples, reference * (0.89 / np.abs(reference).max()), rtol=1e-6)
 
 
@@ -197,11 +241,13 @@ def test_chotu_uses_voice_accent_and_reuses_session(monkeypatch, voice, accent):
     kokoro = Mock()
     kokoro.tokenizer.phonemize.return_value = "həlˈoʊ"
     model = Mock()
+    model.return_value.generate.return_value = np.ones(2, dtype=np.float32), 24000
     monkeypatch.setattr(speech_synthesizer, "Chotu", model)
     synth = SpeechSynthesizer(kokoro, Path("models"))
-    for _ in range(2):
-        synth.create("Hello", voice=voice, speed=1, lang="en-us")
+    for text in ("First", "Hello"):
+        synth.create(text, voice=voice, speed=1, lang="en-us")
     model.assert_called_once_with(Path("models/chotu"))
+    assert model.return_value.generate.call_count == 2
     kokoro.tokenizer.phonemize.assert_called_with("Hello", accent)
     model.return_value.generate.assert_called_with("həlˈoʊ", voice)
     kokoro.create.assert_not_called()

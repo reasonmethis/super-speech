@@ -19,6 +19,7 @@ import {
   readFileSync,
   statSync,
   unlinkSync,
+  watch,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -33,6 +34,7 @@ import {
   parseEngineStatus,
   parseEngineProcessStatus,
   parseTimelineMutation,
+  samePlaybackView,
   parseTimelineMutationResult,
   playbackStateForBoundary,
   runtimeStateForSnapshot,
@@ -661,13 +663,56 @@ function engineCanRecover(installed: boolean): boolean {
   return !quitting && installed && engineLaunch() !== null;
 }
 
+let lastWindowStatus: RuntimeStatus | null = null;
+
+function updateDesktop(status: RuntimeStatus): void {
+  refreshTrayMenu(status);
+  if (!mainWindow || mainWindow.isDestroyed() || quitting) {
+    return;
+  }
+  // Elapsed time changes several times a second, but the window highlights whole pieces
+  if (lastWindowStatus && samePlaybackView(lastWindowStatus, status)) {
+    return;
+  }
+  lastWindowStatus = status;
+  mainWindow.webContents.send(IPC_CHANNELS.statusChanged, status);
+}
+
+function watchEngineStatus(window: BrowserWindow): void {
+  // The engine replaces status.json atomically. Watching the file itself can
+  // leave the watcher attached to the old file after the first replacement.
+  let queued = false;
+  try {
+    const watcher = watch(runtimeDir(), (_event, name) => {
+      if (queued || (name && name !== "status.json" && name !== "status.failed")) {
+        return;
+      }
+      queued = true;
+      setImmediate(() => {
+        queued = false;
+        if (!quitting && !window.isDestroyed()) {
+          updateDesktop(getStatus());
+        }
+      });
+    });
+    watcher.on("error", (error) => {
+      console.warn("Using periodic engine status checks", error);
+      watcher.close();
+    });
+    window.once("closed", () => watcher.close());
+  } catch (error) {
+    console.warn("Using periodic engine status checks", error);
+  }
+}
+
 function startEngineHealthMonitor(): void {
   if (engineHealthTimer) {
     return;
   }
   engineHealthTimer = setInterval(() => {
     const status = getStatus();
-    refreshTrayMenu(status);
+    // The existing health check also covers missed or unavailable file events
+    updateDesktop(status);
     const engine = ownedEngine;
     if (
       engine &&
@@ -845,7 +890,8 @@ async function setPaused(paused: boolean): Promise<RuntimeStatus> {
   if (status.state !== expectedState) {
     throw new Error("The engine did not enter the requested playback state");
   }
-  refreshTrayMenu(status);
+  // Track the acknowledged state too, so a failed marker write can correct it
+  updateDesktop(status);
   return status;
 }
 
@@ -945,6 +991,8 @@ function createWindow(): void {
     },
   });
   mainWindow = window;
+  lastWindowStatus = null;
+  watchEngineStatus(window);
   window.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();

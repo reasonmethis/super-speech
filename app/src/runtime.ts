@@ -764,6 +764,24 @@ export function mutationResultMatchesRequest(
   return mutation.type !== "play" || result.resultId === mutation.id;
 }
 
+/** The timeline revision covers order and metadata but excludes text and progress. */
+export function samePlaybackView(a: RuntimeStatus, b: RuntimeStatus): boolean {
+  return a.engine_pid === b.engine_pid &&
+    a.engine_running === b.engine_running &&
+    a.installed === b.installed &&
+    a.state === b.state &&
+    a.waiting_for_quiet === b.waiting_for_quiet &&
+    a.timeline_revision === b.timeline_revision &&
+    a.current?.text === b.current?.text &&
+    a.current?.piece === b.current?.piece &&
+    a.current?.piece_start === b.current?.piece_start &&
+    a.current?.piece_end === b.current?.piece_end &&
+    a.queue.length === b.queue.length &&
+    a.history.length === b.history.length &&
+    a.queue.every((item, i) => item.text === b.queue[i]?.text) &&
+    a.history.every((item, i) => item.text === b.history[i]?.text);
+}
+
 export function adoptTimelineSnapshot(
   current: RuntimeStatus,
   candidate: RuntimeStatus,
@@ -839,6 +857,7 @@ export function runtimeStatusForMutationSnapshot(
 
 export interface DesktopApi {
   getStatus(): Promise<RuntimeStatus>;
+  onStatusChange(listener: (status: RuntimeStatus) => void): void;
   loadHistory(limit: number): Promise<RuntimeStatus>;
   getVersions(): Promise<VersionInfo>;
   setPaused(paused: boolean): Promise<RuntimeStatus>;
@@ -872,6 +891,7 @@ export function statusForEngineProcess(
 
 export const IPC_CHANNELS = {
   getStatus: "runtime:get-status",
+  statusChanged: "runtime:status-changed",
   loadHistory: "runtime:load-history",
   getVersions: "runtime:get-versions",
   setPaused: "runtime:set-paused",

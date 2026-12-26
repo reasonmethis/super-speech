@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 import urllib.error
 import urllib.request
 from concurrent.futures import Future
@@ -8,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from engine_control import EngineControlServer, LivePlaybackControl
-from engine_test_support import configure_runtime, load_engine
+from engine_control import EngineControlServer, LivePlaybackControl, wake_engine
+from engine_test_support import configure_runtime, load_engine, prepare_timeline
 
 
 class FakePlayback:
@@ -64,6 +66,59 @@ def test_control_server_authenticates_and_dispatches_requests(tmp_path: Path) ->
 
     endpoint_path = tmp_path / "control.json"
     assert not endpoint_path.exists()
+
+
+def test_cli_wake_only_reaches_the_ready_owner(tmp_path: Path) -> None:
+    engine = load_engine("engine_wake")
+    configure_runtime(engine, tmp_path)
+    server = EngineControlServer(tmp_path, 123, engine.execute_control_request)
+    server.start()
+    try:
+        wake_engine(tmp_path)
+        assert not engine._player_wake.is_set()
+        engine.STORAGE_READY.write_text('{"engine_pid": 456}')
+        wake_engine(tmp_path)
+        assert not engine._player_wake.is_set()
+        engine.STORAGE_READY.write_text('{"engine_pid": 123}')
+        wake_engine(tmp_path)
+        assert engine._player_wake.wait(1)
+        assert engine._status_requested.is_set()
+    finally:
+        server.stop()
+    wake_engine(tmp_path)
+
+
+def test_desktop_mutation_wakes_player_synthesizer_and_result_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = load_engine("engine_mutation_wake")
+    configure_runtime(engine, tmp_path)
+    prepare_timeline(engine)
+    monkeypatch.setattr(engine, "engine_is_running", lambda: True)
+    state = engine.State()
+    engine.publish_status(state, force=True)
+    waiting = threading.Event()
+    wait = engine._published.wait
+
+    def wait_for_notification(_timeout):
+        waiting.set()
+        assert wait(2)
+
+    monkeypatch.setattr(engine._published, "wait", wait_for_notification)
+    result = []
+    request = {"type": "enqueue", "text": "New speech", "voice": "af_heart"}
+    reader = threading.Thread(target=lambda: result.append(
+        engine.execute_control_request({"command": "mutate", "mutation": request})
+    ))
+    reader.start()
+    assert engine._player_wake.wait(2)
+    assert waiting.wait(2)
+    assert engine.process_mutation_requests(queue.Queue(), state) == "queue_changed"
+    assert state.synth_wake.is_set()
+    reader.join(2)
+    assert not reader.is_alive()
+    assert result[0]["outcome"] == "committed"
+    assert result[0]["snapshot"]["current"]["text"] == "New speech"
 
 
 def test_control_server_preserves_a_replacement_endpoint_when_stopping(

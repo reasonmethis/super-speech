@@ -125,6 +125,47 @@ def test_metadata_follows_one_id_through_voice_history_and_delete(
     assert storage.metadata(speechicle_id) == timeline_storage_module.SpeechicleMetadata()
 
 
+def test_saved_order_keeps_live_ids_once_and_appends_missing_rows(tmp_path: Path) -> None:
+    storage = prepared_storage(tmp_path)
+    first, second, third, removed = [
+        storage.reserve("af_heart", None, str(i)) for i in range(4)
+    ]
+    removed.unlink()
+    storage.save_queue_order([second, removed, second])
+    assert storage.queue_files() == [second, first, third]
+    assert storage.archive_many([first, second, third])
+    history = storage.paths.history
+    storage.save_history_order([history / second.name, history / second.name])
+    assert storage.history_files() == [history / p.name for p in (second, third, first)]
+
+
+def test_growing_history_reads_only_new_rows_until_invalidated(tmp_path: Path) -> None:
+    storage = prepared_storage(tmp_path)
+    rows = [storage.reserve("af_heart", None, str(i)) for i in range(3)]
+    assert storage.archive_many(rows)
+    _, first = storage.history_snapshot(1)
+    count, more = storage.history_snapshot(3)
+    assert count == 3
+    assert more[0] is first[0]
+    assert [item["text"] for item in more] == ["2", "1", "0"]
+    (storage.paths.history / rows[-1].name).write_text("Updated", encoding="utf-8")
+    storage.invalidate_history()
+    assert storage.history_snapshot(3)[1][0]["text"] == "Updated"
+
+
+def test_history_move_reuses_visible_rows_and_loads_hidden_rows(tmp_path: Path) -> None:
+    storage = prepared_storage(tmp_path)
+    rows = [storage.reserve("af_heart", None, str(i)) for i in range(3)]
+    assert storage.archive_many(rows)
+    _, first = storage.history_snapshot(2)
+    storage.reorder_history(storage.public_id(rows[1]), storage.public_id(rows[2]), 2)
+    _, reordered = storage.history_snapshot(2)
+    assert reordered[0] is first[1]
+    assert reordered[1] is first[0]
+    storage.reorder_history(storage.public_id(rows[0]), None, 2)
+    assert [item["text"] for item in storage.history_snapshot(2)[1]] == ["1", "0"]
+
+
 def test_archive_updates_a_warm_history_view_without_rescanning(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
