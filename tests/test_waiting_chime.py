@@ -177,12 +177,15 @@ def test_the_chime_is_as_loud_as_the_film_within_limits(
     assert desk.chime_peaks == [chime]
 
 
-def test_the_second_chime_follows_a_film_that_grew_louder(desk: Desk) -> None:
-    desk.film = lambda now: 0.0 if now > 15 else 0.5 if now > 6 else 0.2
+@pytest.mark.parametrize(("before", "after"), [(0.2, 0.5), (0.5, 0.2)])
+def test_the_second_chime_follows_a_film_that_changed(
+    desk: Desk, before: float, after: float
+) -> None:
+    desk.film = lambda now: 0.0 if now > 15 else after if now > 9 else before
 
     desk.say(desk.queue(1))
 
-    assert desk.chime_peaks == [0.2, 0.5]
+    assert desk.chime_peaks == [before, after]
 
 
 def test_a_silent_room_makes_speech_wait_without_a_chime(desk: Desk) -> None:

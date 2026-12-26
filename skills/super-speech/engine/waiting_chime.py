@@ -29,7 +29,7 @@ CHIMES_PER_WAIT = 2
 CHIME_AGAIN_S = 10.0
 ATTACK_S = 0.012
 FADE_OUT_S = 0.12
-# A device that takes no audio at first must not sound the chime much later
+# A device that is slow to open or to take audio must not sound the chime much later
 PLAY_LIMIT_S = 2.0
 
 
@@ -104,6 +104,7 @@ class ChimePlayer:
             self._thread = None
 
     def _play(self, peak: float) -> None:
+        deadline = time.monotonic() + PLAY_LIMIT_S
         try:
             import sounddevice as sd
 
@@ -128,7 +129,6 @@ class ChimePlayer:
                 if self._stopping.is_set():
                     return
                 stream.start()
-                deadline = time.monotonic() + PLAY_LIMIT_S
                 while not playback.done.wait(0.02):
                     late = time.monotonic() >= deadline
                     if late:

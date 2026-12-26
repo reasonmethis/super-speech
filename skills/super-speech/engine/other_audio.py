@@ -110,6 +110,7 @@ class OtherAudioMonitor:
         """Read the meters once, if anything needs to know."""
         if not self._active():
             self._sampling_since = None
+            self._peaks.clear()
             return
         if self._sampling_since is None:
             self._sampling_since = time.monotonic()
