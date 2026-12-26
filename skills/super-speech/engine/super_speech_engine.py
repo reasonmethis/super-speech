@@ -2746,7 +2746,7 @@ def _sound_waiting_chime(held_chunk_name: str | None) -> None:
     if user_is_dictating() or playback_control.pause_requested():
         waiting_chime.hush()
     elif other_audio_monitor.sound_is_lasting():
-        waiting_chime.held(held_chunk_name)
+        waiting_chime.held(held_chunk_name, other_audio_monitor.loudness())
 
 
 _prev_audio_end: float | None = None

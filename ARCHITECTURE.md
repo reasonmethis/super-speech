@@ -193,16 +193,18 @@ from its beginning. Stop during playback still lets speech finish.
 ### The waiting chime
 
 Someone watching a film cannot see that speech waits for it, so a soft chime of
-two notes says so once. It sounds when another app has been playing for a full
-second. The second of quiet that every reply waits for, even in a silent room,
-and a short notification sound therefore stay without a chime.
+two notes says so. It sounds when another app has been playing for a full
+second, and once more if speech still waits ten seconds later. The second of
+quiet that every reply waits for, even in a silent room, and a short
+notification sound therefore stay without a chime.
 
 A wait lasts until speech starts or the queue empties, and it chimes at most
-once. Speech that joins the queue meanwhile, or takes over from a skipped row,
-does not chime. Another app that pauses for under a second is still the same
-wait. If it pauses for longer and nothing else holds speech, speech starts,
-which ends the wait, so the next Speechicle may chime again. So may a later
-piece of the same one, when the other app has started again.
+twice, so a long film is not disturbed all evening. Speech that joins the queue
+meanwhile, or takes over from a skipped row, does not chime anew. Another app
+that pauses for under a second is still the same wait. If it pauses for longer
+and nothing else holds speech, speech starts, which ends the wait, so the next
+Speechicle may chime again. So may a later piece of the same one, when the other
+app has started again.
 
 The chime never starts while the user dictates, as marked by `dictating.alive`
 (see below), or while speech is paused. If another app still plays once that
@@ -210,14 +212,16 @@ ends, the chime sounds then. Dictation or Pause that begins during the chime
 cuts it off, and so does speech or a Queue that empties. An open microphone
 alone does not silence the chime, because apps that listen for a spoken name
 keep one open all day. In a call, the other person's voice holds speech back and
-chimes once, like a film.
+chimes, like a film.
 
-The engine makes the notes itself at a fixed level, separate from the voice's,
-and plays them from its own process, so the sound meters skip them as they skip
-speech. The chime is not a Speechicle and appears in neither the timeline nor
-status. It is no speech either, so other apps do not find it in
-`audible-spans.json`, and the microphone mute does not cover it. The chime is on
-unless the runtime folder holds `WAITING_CHIME_OFF`, which the
+The engine makes the notes itself, with a peak equal to the loudest that other
+apps' meters read in the last second. A chime therefore stands out over a loud
+video and stays soft over a quiet one. The peak never goes below 0.1 or above
+0.6 of full scale. The engine plays the notes from its own process, so the sound
+meters skip them as they skip speech. The chime is not a Speechicle and appears
+in neither the timeline nor status. It is no speech either, so other apps do not
+find it in `audible-spans.json`, and the microphone mute does not cover it. The
+chime is on unless the runtime folder holds `WAITING_CHIME_OFF`, which the
 Settings option "Play a soft chime when waiting" creates and removes.
 
 ### Waiting while the user dictates
