@@ -47,14 +47,20 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
+import traceback
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, NamedTuple, assert_never
 
-from engine_control import EngineControlServer, LivePlaybackControl, PlaybackState
+from engine_control import (
+    EngineControlServer,
+    LivePlaybackControl,
+    PlaybackState,
+    send_control_request,
+)
 from file_lock import InterprocessFileLock
 from inbox_listener import listen_inbox
 from audibility import AudibilityListener, AudibilityWatcher, AudibleSpanFile
@@ -91,6 +97,8 @@ from speech_synthesizer import (
     PHONON_VOICE,
     UNAVAILABLE_VOICES,
     WINDOWS_VOICE,
+    CancellableSession,
+    RenderingCancelled,
     SpeechSynthesizer,
     install_alba_model,
 )
@@ -198,8 +206,13 @@ PHONON_ARTIFACTS = {
 }
 
 DEFAULT_VOICE = "af_bella"
-AVAILABLE_VOICES: set[str] = set()  # populated in main() once kokoro loads
+AVAILABLE_VOICES: set[str] = set()  # populated by list_voices() when the engine starts
 POLL_INTERVAL = 0.2   # idle poll cadence
+# A load that never ends must stop the engine: the app, or the next spoken reply without
+# the app, starts another
+MODEL_LOAD_TIMEOUT_S = 120
+FILE_POLL_S = 0.01    # how often to look for a file another thread or process writes
+IDLE_STATUS_S = 1.0   # how often to publish a status that only says the engine lives
 SIGNAL_TICK = 0.02    # match the output block for responsive playback controls
 CHUNK_GAP_S = 0.2     # silence before each chunk (natural rhythm); override per-file with -gMMM-
 # A dictation app that dies cannot remove its file, so a file left untouched
@@ -219,6 +232,11 @@ STARTUP_TIMEOUT = 120.0
 
 timeline = TimelineStorage(TIMELINE_PATHS, DEFAULT_VOICE)
 playback_control = LivePlaybackControl(lambda: PAUSE.exists())
+# Set when a command or a rendered piece is ready, so the player acts on it at once
+# instead of at its next poll. Polling stays the fallback for every such signal
+player_wake = threading.Event()
+# Set when Queue may hold speech that nobody is rendering yet
+worker_wake = threading.Event()
 # Set while serving on a platform that can tell when other apps make sound
 other_audio_monitor: OtherAudioMonitor | None = None
 waiting_chime: WaitingChime | None = None
@@ -392,7 +410,7 @@ def wait_for_queue_acceptance(timeout: float = 15.0) -> bool:
             return True
         if time.monotonic() >= deadline:
             break
-        time.sleep(0.05)
+        time.sleep(FILE_POLL_S)
     if last_error is not None:
         log(f"speech remains queued after engine startup failure: {last_error}")
     return False
@@ -434,7 +452,7 @@ def wait_for_engine_status(
                 process = None
                 continue
             break
-        time.sleep(0.05)
+        time.sleep(FILE_POLL_S)
     return False
 
 
@@ -513,6 +531,9 @@ def install_models(destination: Path = MODEL_DIR) -> None:
 
 def install_verified_files(url_root: str, artifacts: dict[str, str], destination: Path) -> None:
     """Download each named file once and keep it only if its SHA-256 matches."""
+    # Every agent command loads this module, and only setup downloads
+    import urllib.request
+
     destination.mkdir(parents=True, exist_ok=True)
     for name, expected_hash in artifacts.items():
         target = destination / name
@@ -544,18 +565,10 @@ def public_id_for_path(path: Path) -> str:
     return timeline.public_id(path)
 
 
-def _speechicle_status_item(path: Path, text: str) -> dict[str, object]:
-    speechicle_id = public_id_for_path(path)
-    item: dict[str, object] = {
-        "id": speechicle_id,
-        "text": text,
-        "voice": voice_from_name(path.name),
-    }
-    metadata = timeline.metadata(speechicle_id)
-    if metadata.source is not None:
-        item["source"] = metadata.source
-    if metadata.inbox is not None:
-        item["inbox"] = metadata.inbox
+def _speechicle_status_item(path: Path) -> dict[str, object]:
+    item, _ = timeline.row(path)
+    # The loaded engine may play a stored voice it lacks with the default one
+    item["voice"] = voice_from_name(path.name)
     return item
 
 
@@ -675,10 +688,19 @@ def gap_from_name(name: str) -> float | None:
     return gap_ms / 1000.0 if gap_ms is not None else None
 
 
-_SENT_RE = re.compile(r"(?<=[.!?…])\s+")
+_ABBREVIATIONS = ("Dr", "Mr", "Mrs", "Ms", "Prof", "St", "vs", "e.g", "i.e", "cf", "approx")
+_SENT_RE = re.compile(
+    # A sentence ends at its punctuation when the line ends there too
+    r"(?<=[.!?…])(?:\s*\n\s*|"
+    # On one line, the period of an abbreviation, an initial or a list number does not end it
+    + "".join(rf"(?<!\b{re.escape(word)}\.)" for word in _ABBREVIATIONS)
+    + r"(?<!\b[A-Z]\.)(?<!^\d\.)(?<!\n\d\.)(?<![.!?…:]\s\d\.)"
+    + r"\s+)"
+)
 
 
 FIRST_PIECE_CHARS = 120  # first-piece target; one long sentence may exceed it
+FIRST_PIECE_MIN_CHARS = 30  # the voices sound worse on less text than this
 
 
 class SpeechPiece(NamedTuple):
@@ -688,7 +710,12 @@ class SpeechPiece(NamedTuple):
 
 
 def split_text_pieces(text: str, target: int) -> list[SpeechPiece]:
-    """Pack sentences while retaining each piece's range in the source text."""
+    """Pack sentences while retaining each piece's range in the source text.
+
+    The first piece ends early, so speech starts soon. Synthesis takes about half
+    as long as the speech it makes, on a busy computer. So a piece is ready in time
+    if it is no longer than all the text before it and the first piece together.
+    """
     if target <= 0:
         return [SpeechPiece(text, 0, len(text))]
 
@@ -711,9 +738,15 @@ def split_text_pieces(text: str, target: int) -> list[SpeechPiece]:
     current: list[SpeechPiece] = []
     current_length = 0
     for sentence in sentences:
-        cap = min(FIRST_PIECE_CHARS, target) if not pieces else target
         joined_length = current_length + (1 if current else 0) + len(sentence.text)
-        if current and joined_length > cap:
+        if pieces:
+            is_full = joined_length > min(target, pieces[-1].end + len(pieces[0].text))
+        else:
+            is_full = (
+                current_length >= FIRST_PIECE_MIN_CHARS
+                or joined_length > min(target, FIRST_PIECE_CHARS)
+            )
+        if current and is_full:
             pieces.append(
                 SpeechPiece(
                     " ".join(item.text for item in current),
@@ -1021,6 +1054,7 @@ def request_mutation(request: MutationRequest) -> str:
     BASE.mkdir(parents=True, exist_ok=True)
     with playback_command_lock():
         _publish_mutation_unlocked(request)
+    player_wake.set()
     return request.request_id
 
 
@@ -1215,7 +1249,7 @@ def wait_for_json_payload(target: Path, deadline: float) -> dict[str, object] | 
         try:
             payload = json.loads(target.read_text(encoding="utf-8"))
         except OSError:
-            time.sleep(0.05)
+            time.sleep(FILE_POLL_S)
             continue
         except json.JSONDecodeError as error:
             target.unlink(missing_ok=True)
@@ -1465,17 +1499,19 @@ def execute_control_request(payload: dict[str, object]) -> object:
             raise ValueError("invalid History limit")
         # Grow the engine's one History view, so polling and mutations retain loaded rows
         history_limit = max(history_limit, limit)
+        player_wake.set()
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             snapshot = _read_authoritative_status()
             if len(snapshot["history"]) >= min(limit, snapshot["history_count"]):
                 return snapshot
-            time.sleep(0.02)
+            time.sleep(FILE_POLL_S)
         raise RuntimeError("History did not finish loading")
     if command in ("pause", "resume") and set(payload) == {"command"}:
         paused = command == "pause"
         command_token, audio_state = playback_control.begin_command(paused)
         _schedule_playback_persistence(command_token, paused)
+        player_wake.set()
         return playback_control_ack(paused, audio_state)
     if command == "mutate" and set(payload) == {"command", "mutation"}:
         request = parse_cli_mutation(payload["mutation"], secrets.token_hex(12))
@@ -1489,6 +1525,10 @@ def execute_control_request(payload: dict[str, object]) -> object:
                 request.request_id,
                 hold_active=False,
             )
+    if command == "wake" and set(payload) == {"command"}:
+        player_wake.set()
+        worker_wake.set()
+        return {}
     raise ValueError("invalid engine control request")
 
 
@@ -1580,6 +1620,11 @@ class CurrentProjection:
             raise ValueError("active piece exceeds Current text")
 
 
+def _unstarted_projection(path: Path) -> CurrentProjection:
+    row, _ = timeline.row(path)
+    return CurrentProjection(path.name, str(row["text"]))
+
+
 class BufferedPiece(NamedTuple):
     """One synthesized piece waiting for the player.
 
@@ -1608,8 +1653,9 @@ def _current_status_item(
 ) -> dict[str, object]:
     """Build Current status fields shared by live and stopped snapshots."""
     active_piece = projection.active_piece
-    item = _speechicle_status_item(path, projection.text)
+    item = _speechicle_status_item(path)
     item.update({
+        "text": projection.text,
         "piece": active_piece.piece if active_piece is not None else 0,
         "piece_count": projection.piece_count,
         "piece_start": active_piece.start if active_piece is not None else None,
@@ -1631,14 +1677,28 @@ class State:
         # Filename to generation for work being synthesized, buffered, or played
         self.claims: dict[str, int] = {}
         self.next_claim_generation = 0
+        # The worker moved a row by itself, so the next status must not wait
+        self.status_due = False
+        # Filename and claim generation of the piece being synthesized
+        self.rendering: tuple[str, int] | None = None
+        self.cancel_rendering: Callable[[], None] = lambda: None
         # Active playback-boundary item, including synthesis and inter-item gaps
         self.current_projection: CurrentProjection | None = None
         self.read_failures: dict[str, float] = {}
+        self.model_loaded = threading.Event()
         self.stop = threading.Event()    # tell the worker to exit
         self.saw_stop = False            # graceful Stop; a newer accepted command may cancel it
         self.waiting_for_quiet = False   # Current is held for dictation or other apps
         self.timeline_revision = timeline_revision
         self.timeline_fingerprint = timeline_fingerprint
+
+
+def wake_worker(st: State) -> None:
+    """Have the worker look for work now, ending a rendering nobody waits for."""
+    worker_wake.set()
+    with st.lock:
+        if st.rendering is not None and not _claimed(st, *st.rendering):
+            st.cancel_rendering()
 
 
 def _piece_count(text: str) -> int:
@@ -1796,16 +1856,24 @@ def consume_continue(st: State) -> bool:
         if accepted and _remove_marker_before_unlocked(STOP, sequence):
             st.saw_stop = False
         CONTINUE.unlink(missing_ok=True)
+        wake_worker(st)
         return accepted
 
 
 _last_status_write_monotonic = 0.0
 _last_status_updated_at = 0.0
+# The History limit and pause setting of the last status; both can change without a command
+_last_status_settings: tuple[int, bool] | None = None
 _status_failure_started: float | None = None
 
 
 def _fingerprint_row(item: dict[str, object]) -> dict[str, object]:
-    return {key: item.get(key) for key in ("id", "voice", "source", "inbox")}
+    row: dict[str, object] = {
+        key: item.get(key) for key in ("id", "voice", "source", "inbox")
+    }
+    # A row whose text could not be read at first must be shown once it can
+    row["has_text"] = bool(item.get("text"))
+    return row
 
 
 def timeline_fingerprint(
@@ -1911,11 +1979,21 @@ def publish_status(
     force: bool = False,
 ) -> dict[str, object] | None:
     """Publish an atomic runtime snapshot for the desktop controller."""
-    global _last_status_write_monotonic, _last_status_updated_at
+    global _last_status_write_monotonic, _last_status_updated_at, _last_status_settings
     global _status_failure_started
     monotonic_now = time.monotonic()
-    if not force and monotonic_now - _last_status_write_monotonic < 0.25:
+    # Every other change is published with `force` or `status_due`, except the elapsed time
+    interval = 0.25 if playback is not None else IDLE_STATUS_S
+    settings = (history_limit, playback_control.user_paused())
+    if (
+        not force
+        and not st.status_due
+        and settings == _last_status_settings
+        and monotonic_now - _last_status_write_monotonic < interval
+    ):
         return None
+    # Cleared before the rows are read, so a row the worker moves from now on counts again
+    st.status_due = False
     updated_at = max(
         time.time(),
         math.nextafter(_last_status_updated_at, math.inf),
@@ -1935,20 +2013,10 @@ def publish_status(
                 st.current_projection is None
                 or st.current_projection.filename != current_path.name
             ):
-                try:
-                    text = current_path.read_text(encoding="utf-8").strip()
-                except OSError:
-                    text = ""
-                st.current_projection = CurrentProjection(current_path.name, text)
+                st.current_projection = _unstarted_projection(current_path)
         current_projection = st.current_projection
     queue_files = ordered_queue[1:]
-    queue_items = []
-    for path in queue_files:
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            text = ""
-        queue_items.append(_speechicle_status_item(path, text))
+    queue_items = [_speechicle_status_item(path) for path in queue_files]
 
     current = None
     if current_path is not None:
@@ -1957,14 +2025,7 @@ def publish_status(
             and current_path.name == current_projection.filename
         )
         if not is_playing_path:
-            try:
-                current_text = current_path.read_text(encoding="utf-8").strip()
-            except OSError:
-                current_text = ""
-            status_projection = CurrentProjection(
-                current_path.name,
-                current_text,
-            )
+            status_projection = _unstarted_projection(current_path)
         else:
             status_projection = current_projection
         current = _current_status_item(
@@ -2016,6 +2077,7 @@ def publish_status(
         STATUS_FAILURE.unlink(missing_ok=True)
         _last_status_write_monotonic = monotonic_now
         _last_status_updated_at = updated_at
+        _last_status_settings = settings
         if _status_failure_started is not None:
             log(
                 "status publication recovered after "
@@ -2290,7 +2352,6 @@ MutationEffect = Literal["queue_changed", "select", "clear"]
 def process_mutation_requests(
     buf: "queue.Queue[BufferedPiece]",
     st: State,
-    held_chunk_name: str | None = None,
 ) -> MutationEffect | None:
     """Apply claimable mutations in order and return their playback effect.
 
@@ -2423,6 +2484,8 @@ def process_mutation_requests(
                 error=str(error),
             )
         else:
+            # Start rendering before the result is written
+            wake_worker(st)
             if not _publish_mutation_outcome(
                 claimed,
                 st,
@@ -2431,8 +2494,6 @@ def process_mutation_requests(
                 result_id=result_id,
             ):
                 break
-    if effect in {"select", "clear"} and held_chunk_name is not None:
-        invalidate_claim(st, held_chunk_name)
     return effect
 
 
@@ -2484,6 +2545,7 @@ def invalidate_claim(st: State, name: str) -> None:
     """Make every buffered or in-flight piece from the current claim stale."""
     with st.lock:
         st.claims.pop(name, None)
+    wake_worker(st)
 
 
 def buffered_piece_is_stale(st: State, name: str, generation: int) -> bool:
@@ -2528,12 +2590,13 @@ def claim_next_queued_chunk_with_generation(st: State) -> tuple[Path, int] | Non
 def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
     """Synthesize claimed Speechicles into a bounded queue of playback pieces."""
     while not st.stop.is_set():
+        worker_wake.clear()
         if consume(WARMUP):
             warmup(kokoro)
         claim = claim_next_queued_chunk_with_generation(st)
         if claim is None:
             heartbeat()
-            time.sleep(POLL_INTERVAL)
+            worker_wake.wait(POLL_INTERVAL)
             continue
         nxt, generation = claim
         try:
@@ -2558,6 +2621,8 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
             log(f"empty {nxt.name}, archiving")
             if archive(nxt):
                 release_preplay_chunk(st, nxt.name, generation)
+                st.status_due = True
+                player_wake.set()
             else:
                 st.stop.set()
             continue
@@ -2566,14 +2631,18 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
         delivered_any = False
         for idx, piece in enumerate(pieces):
             terminal_failure = False
-            if st.stop.is_set() or not _claimed(st, nxt.name, generation):
-                break
+            with st.lock:
+                if st.stop.is_set() or not _claimed(st, nxt.name, generation):
+                    break
+                st.rendering = (nxt.name, generation)
             heartbeat(force=True)
             t0 = time.time()
             try:
                 audio, sr = kokoro.create(
                     piece.text, voice=voice, speed=1.0, lang="en-us"
                 )
+            except RenderingCancelled:
+                break
             except Exception as e:
                 if not _claimed(st, nxt.name, generation):
                     log(f"ignored stale synth error {nxt.name}[{idx}]: {e}")
@@ -2589,6 +2658,8 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
                             break
                         if archive_failed(nxt):
                             release_preplay_chunk(st, nxt.name, generation)
+                            st.status_due = True
+                            player_wake.set()
                         else:
                             st.stop.set()
                     break
@@ -2600,6 +2671,9 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
                     f"synth {nxt.name}[{idx+1}/{len(pieces)}] voice={voice} "
                     f"chars={len(piece.text)} synth={time.time()-t0:.1f}s audio={len(audio)/sr:.1f}s"
                 )
+            finally:
+                with st.lock:
+                    st.rendering = None
             entry = BufferedPiece(
                 path=nxt,
                 audio=audio,
@@ -2622,6 +2696,7 @@ def synth_worker(kokoro, buf: "queue.Queue[BufferedPiece]", st: State) -> None:
                         pass
                     else:
                         delivered_any = True
+                        player_wake.set()
                         break
                 heartbeat()
                 time.sleep(SIGNAL_TICK)
@@ -2657,11 +2732,12 @@ def gap_wait(
         ) is not None:
             if st.stop.is_set():
                 return "fatal"
-            consume_continue(st)
+            if consume_continue(st):
+                publish_status(st, force=True)
             if consume_control(INTERRUPT):
                 reject_pending_requests("engine interrupted before command was applied", st)
                 return "interrupt"
-            mutation_effect = process_mutation_requests(buf, st, held_chunk_name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
                 return mutation_effect
             if mutation_effect == "queue_changed" and (
@@ -2835,12 +2911,13 @@ def play_one(
                     "engine interrupted before command was applied", st
                 )
                 return "interrupt" if stream is not None else "interrupt_while_held"
-            consume_continue(st)
+            new_speech = consume_continue(st)
             mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect in {"select", "clear"}:
                 return mutation_effect
             if playback_state_changed:
                 log(f"{'PAUSE' if paused else 'RESUME'} {path.name}")
+            if playback_state_changed or new_speech:
                 publish_status(
                     st,
                     playback=playback,
@@ -2883,6 +2960,7 @@ def play_one(
             if stream.active:
                 stream.abort()
             stream.close()
+            _prev_audio_end = time.time()
         playback_control.detach(playback)
         if st.waiting_for_quiet:
             st.waiting_for_quiet = False
@@ -2893,7 +2971,6 @@ def play_one(
 
     wall = time.time() - t0
     dur = len(audio) / float(sr)
-    _prev_audio_end = time.time()
     lag = wall - playback.paused_seconds - dur
     log(
         f"played {path.name} wall={wall:.1f}s audio={dur:.1f}s"
@@ -2926,6 +3003,7 @@ def finish_chunk_playback(path: Path, outcome: str, last: bool, st: State) -> bo
                 f"could not archive {path.name}; stopping so it can be retried"
             )
         clear_current_playback(st, path.name)
+    wake_worker(st)
     return True
 
 
@@ -2948,6 +3026,68 @@ def settle_stale_mutation_claims(st: State) -> None:
         )
 
 
+def list_voices() -> None:
+    """Find the voices this engine can speak with, without loading a model."""
+    global AVAILABLE_VOICES
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(VOICES_PATH) as voices:
+            kokoro_voices = {name.removesuffix(".npy") for name in voices.namelist()}
+    except (OSError, zipfile.BadZipFile) as error:
+        log(f"could not list voices: {error}; voice validation disabled")
+        return
+    AVAILABLE_VOICES = (
+        kokoro_voices | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
+    ) - UNAVAILABLE_VOICES.keys()
+
+
+def load_synthesizer() -> SpeechSynthesizer:
+    """Load Kokoro, the model behind most voices."""
+    log("loading kokoro model...")
+    from kokoro_onnx import Kokoro
+    # Cap ONNX below the detected CPU count; audio runs concurrently
+    try:
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 2)
+        # Threads that wait by spinning double the processor time of a rendering, and make
+        # it slower whenever other programs are busy
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        kokoro = Kokoro.from_session(
+            CancellableSession(ort.InferenceSession(str(MODEL_PATH), sess_options=opts)),
+            str(VOICES_PATH),
+        )
+        log(f"synth capped at {opts.intra_op_num_threads} intra-op threads")
+    except Exception as e:
+        log(f"capped session failed ({e}); using default Kokoro init")
+        kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
+    log(
+        f"kokoro loaded; {len(AVAILABLE_VOICES)} voices available; buffered drainer "
+        f"(buffer<={BUFFER_MAX}, gap={CHUNK_GAP_S}s, split={SPLIT_CHARS}c"
+        f"{', SILENT' if SILENT else ''})"
+    )
+    return SpeechSynthesizer(kokoro, MODEL_DIR.parent)
+
+
+def _load_and_synthesize(buf: "queue.Queue[BufferedPiece]", st: State) -> None:
+    """Load the voice model, then render speech until the engine stops."""
+    try:
+        synthesizer = load_synthesizer()
+        st.cancel_rendering = synthesizer.cancel
+        # Speech that is already waiting pays the first-inference cost itself
+        if not _speech_is_queued():
+            warmup(synthesizer)
+        consume(WARMUP)
+        st.model_loaded.set()
+        synth_worker(synthesizer, buf, st)
+    except Exception:
+        # Without this thread nothing would be spoken again, so the engine must stop
+        log(f"speech synthesis failed: {traceback.format_exc()}")
+        st.stop.set()
+        player_wake.set()
+
+
 def run_engine_loop(
     timeline_revision: int = 0,
     timeline_fingerprint_seed: str | None = None,
@@ -2962,55 +3102,33 @@ def run_engine_loop(
         sys.stderr.write(f"missing kokoro files at {MODEL_DIR}\n")
         sys.exit(1)
 
-    import numpy as np
-    import sounddevice as sd
-    # Try to reduce cold audio startup by opening one throwaway stream
-    sd.play(np.zeros(int(0.1 * 24000), dtype=np.float32), 24000)
-    sd.wait()
-    log("loading kokoro model...")
-    from kokoro_onnx import Kokoro
-    # Cap ONNX below the detected CPU count; audio runs concurrently
-    try:
-        import onnxruntime as ort
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 2)
-        kokoro = Kokoro.from_session(
-            ort.InferenceSession(str(MODEL_PATH), sess_options=opts), str(VOICES_PATH)
-        )
-        log(f"synth capped at {opts.intra_op_num_threads} intra-op threads")
-    except Exception as e:
-        log(f"capped session failed ({e}); using default Kokoro init")
-        kokoro = Kokoro(str(MODEL_PATH), str(VOICES_PATH))
-    global AVAILABLE_VOICES
-    try:
-        AVAILABLE_VOICES = (
-            set(kokoro.get_voices()) | {ALBA_VOICE, PHONON_VOICE, WINDOWS_VOICE, *CHOTU_VOICES}
-        ) - UNAVAILABLE_VOICES.keys()
-    except Exception as e:
-        log(f"could not enumerate voices: {e}; voice validation disabled")
-        AVAILABLE_VOICES = set()
-    log(
-        f"kokoro loaded; {len(AVAILABLE_VOICES)} voices available; buffered drainer "
-        f"(buffer<={BUFFER_MAX}, gap={CHUNK_GAP_S}s, split={SPLIT_CHARS}c"
-        f"{', SILENT' if SILENT else ''})"
-    )
-
-    warmup(kokoro)
-    consume(WARMUP)
-
+    list_voices()
+    load_deadline = time.monotonic() + MODEL_LOAD_TIMEOUT_S
+    # The player answers commands while the voice model, by far the slowest part of
+    # startup, loads in the worker
     buf: "queue.Queue[BufferedPiece]" = queue.Queue(maxsize=BUFFER_MAX)
-    synthesizer = SpeechSynthesizer(kokoro, MODEL_DIR.parent)
-    worker = threading.Thread(target=synth_worker, args=(synthesizer, buf, st), daemon=True)
-    worker.start()
+    threading.Thread(target=_load_and_synthesize, args=(buf, st), daemon=True).start()
     publish_status(st, force=True)
 
     session_first = True
     try:
+        import numpy as np
+        import sounddevice as sd
+        # Try to reduce cold audio startup by opening one throwaway stream
+        sd.play(np.zeros(int(0.1 * 24000), dtype=np.float32), 24000)
+        sd.wait()
+
         while True:
+            # Cleared before looking, so a signal sent during a pass starts the next one
+            player_wake.clear()
+            if not st.model_loaded.is_set() and time.monotonic() > load_deadline:
+                log(f"the voice model did not load within {MODEL_LOAD_TIMEOUT_S}s")
+                st.stop.set()
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
-            consume_continue(st)
+            if consume_continue(st):
+                publish_status(st, force=True)
             if consume_control(INTERRUPT):
                 reject_pending_requests(
                     "engine interrupted before command was applied", st
@@ -3019,7 +3137,7 @@ def run_engine_loop(
                 return
             process_mutation_requests(buf, st)
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             with st.lock:
                 playing = st.current_projection.filename if st.current_projection is not None else None
@@ -3034,7 +3152,7 @@ def run_engine_loop(
             if st.saw_stop:
                 reject_pending_requests("engine is stopping", st)
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             if consume_control(SKIP):
                 with st.lock:
@@ -3048,8 +3166,9 @@ def run_engine_loop(
                 log("SKIP ignored (no Current)")
 
             try:
-                buffered = buf.get(timeout=POLL_INTERVAL)
+                buffered = buf.get_nowait()
             except queue.Empty:
+                player_wake.wait(POLL_INTERVAL)
                 if waiting_chime is not None and not _speech_is_queued():
                     waiting_chime.queue_emptied()
                 heartbeat()
@@ -3068,7 +3187,7 @@ def run_engine_loop(
             ):
                 continue
 
-            mutation_effect = process_mutation_requests(buf, st, buffered.path.name)
+            mutation_effect = process_mutation_requests(buf, st)
             if mutation_effect is not None and (
                 mutation_effect != "queue_changed"
                 or buffered_piece_is_stale(
@@ -3083,25 +3202,31 @@ def run_engine_loop(
                 st, buffered.path.name
             ):
                 # The first Speechicle has no gap but may still wait for quiet
-                g = 0.0 if session_first else gap_from_name(buffered.path.name)
-                outcome = gap_wait(g if g is not None else CHUNK_GAP_S, buf, st)
+                g = gap_from_name(buffered.path.name)
+                if g is None:
+                    g = CHUNK_GAP_S
+                if session_first:
+                    g = 0.0
+                elif _prev_audio_end is not None:
+                    # Silence since the last sound is part of the gap
+                    g = max(0.0, g - max(0.0, time.time() - _prev_audio_end))
+                outcome = gap_wait(g, buf, st)
                 if outcome == "interrupt":
                     log("INTERRUPT (gap); exiting")
                     return
                 if outcome == "fatal":
                     log("engine stopping during the inter-chunk gap")
                     return
-                if outcome == "select":
-                    invalidate_claim(st, buffered.path.name)
-                    continue
                 if outcome == "stop":
                     invalidate_claim(st, buffered.path.name)
                     log("STOP (gap); exiting")
                     return
-                if outcome in {"clear", "queue_changed"}:
+                if outcome in {"select", "clear", "queue_changed"}:
+                    # The command already released the claims it ended
                     continue
                 if outcome == "skip":
                     finish_chunk_playback(buffered.path, "skip", True, st)
+                    publish_status(st, force=True)
                     continue
             if st.stop.is_set():
                 log("engine stopping before another chunk starts")
@@ -3147,7 +3272,7 @@ def run_engine_loop(
                 st,
             )
             if st.stop.is_set():
-                log("engine stopping after a storage failure")
+                log("engine stopping after the failure above")
                 return
             if finished:
                 publish_status(st, force=True)
@@ -3293,6 +3418,15 @@ def serve() -> None:
         instance_lock.release()
 
 
+def wake_engine() -> None:
+    """Ask the running engine to look for new speech now, not at its next poll."""
+    try:
+        send_control_request(BASE, {"command": "wake"})
+    except (OSError, ValueError):
+        # The engine is stopping or older than this command; it still polls
+        pass
+
+
 def send_control(signal: Path) -> None:
     if not engine_is_running():
         raise RuntimeError("engine is not running")
@@ -3329,22 +3463,12 @@ def _contains_private_status_field(value: object) -> bool:
 
 def _stopped_status_payload() -> dict[str, object]:
     ordered_queue = queue_files_in_order()
-    queue_items = []
-    for path in ordered_queue:
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            text = ""
-        queue_items.append(_speechicle_status_item(path, text))
+    queue_items = [_speechicle_status_item(path) for path in ordered_queue]
     current = None
     if queue_items:
-        boundary = queue_items.pop(0)
+        queue_items.pop(0)
         current_path = ordered_queue[0]
-        projection = CurrentProjection(
-            current_path.name,
-            str(boundary["text"]),
-        )
-        current = _current_status_item(current_path, projection)
+        current = _current_status_item(current_path, _unstarted_projection(current_path))
     history_count, history_items = history_snapshot()
     return _status_payload(
         timeline_revision=0,
@@ -3499,6 +3623,7 @@ def cli(argv: list[str] | None = None) -> int:
                 args.inbox,
             )
             publish_ordered_marker(CONTINUE)
+            wake_engine()
             if not wait_for_queue_acceptance():
                 sys.stderr.write(
                     "speech remains queued; playback will begin when the engine is ready\n"

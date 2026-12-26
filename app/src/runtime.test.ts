@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ARCHIVED_VOICE_IDS,
   ENGINE_STATUS_VERSION,
+  INITIAL_STATUS,
   PLAYBACK_COLLAPSED_STORAGE_KEY,
   VOICE_OPTIONS,
   adoptTimelineSnapshot,
@@ -14,6 +15,7 @@ import {
   engineProcessIsLive,
   isSpeechicleId,
   isWaitingForQuiet,
+  silentCurrentLabel,
   moveSpeechicleItemBefore,
   mutationResultMatchesRequest,
   ownedEngineRestartReason,
@@ -30,6 +32,7 @@ import {
   runtimeStatusFromEngine,
   runtimeStateForSnapshot,
   selectableVoiceOptions,
+  shownStatusKey,
   replyTargets,
   statusAfterTransientRead,
   statusForEngineProcess,
@@ -125,6 +128,19 @@ test("Current offers Play and Delete while it waits for quiet", () => {
   assert.equal(timelineRowActions("current", { ...held, state: "paused" }).play, false);
 });
 
+test("Current is called Preparing until its first piece plays", () => {
+  const preparing = runtimeStatusFromEngine(
+    parseEngineStatus({ ...status, state: "playing", current: { ...currentItem(1), piece: 0 } }),
+    { state: "playing", updated_at: 1, engine_pid: 41, engine_running: true, installed: true },
+  );
+  assert.equal(silentCurrentLabel(preparing), "Preparing");
+  assert.equal(silentCurrentLabel({ ...preparing, state: "paused" }), null);
+  assert.equal(
+    silentCurrentLabel({ ...preparing, current: { ...preparing.current!, piece: 1 } }),
+    null,
+  );
+});
+
 test("the window learns from the engine status that Current waits for quiet", () => {
   const written = {
     ...status,
@@ -144,6 +160,7 @@ test("the window learns from the engine status that Current waits for quiet", ()
 
   assert.deepEqual(shown, { ...written, ...process });
   assert.equal(isWaitingForQuiet(shown), true);
+  assert.equal(silentCurrentLabel(shown), "Waiting for quiet");
   const speaking = { ...written, waiting_for_quiet: undefined };
   assert.equal(
     isWaitingForQuiet(runtimeStatusFromEngine(parseEngineStatus(speaking), process)),
@@ -862,6 +879,39 @@ test("a new engine Loading snapshot keeps rows until its ready snapshot arrives"
     updated_at: 2,
   };
   assert.deepEqual(adoptTimelineSnapshot(retained, ready), ready);
+});
+
+test("the first rows a window gets are shown even while the engine loads", () => {
+  const history = [{ id: speechicleId(10), text: "Saved", voice: "af_heart" }];
+  const loading = liveRuntime({ state: "loading", engine_pid: 200, history_count: 1, history });
+  assert.equal(adoptTimelineSnapshot(INITIAL_STATUS, loading), loading);
+
+  // The previous engine's stored rows, before the new one reports
+  const stored = { ...loading, engine_running: false, engine_pid: null, updated_at: 0 };
+  const shown = adoptTimelineSnapshot(INITIAL_STATUS, stored);
+  assert.deepEqual(shown.history, history);
+  assert.deepEqual(adoptTimelineSnapshot(shown, { ...loading, history: [] }).history, history);
+});
+
+test("only a change that the window shows is sent to it", () => {
+  const speaking = liveRuntime({ state: "playing", current: currentItem(1) });
+  const key = shownStatusKey(speaking);
+  assert.equal(shownStatusKey({
+    ...speaking,
+    updated_at: speaking.updated_at + 1,
+    current: currentItem(1, { elapsed_seconds: 3 }),
+  }), key);
+  const changes: Array<Partial<RuntimeStatus>> = [
+    { state: "paused" },
+    { timeline_revision: speaking.timeline_revision + 1 },
+    { waiting_for_quiet: true },
+    { engine_running: false },
+    { current: currentItem(1, { piece: 1, piece_start: 0, piece_end: 4 }) },
+    { history: [{ id: speechicleId(10), text: "Older", voice: "af_heart" }] },
+  ];
+  for (const change of changes) {
+    assert.notEqual(shownStatusKey({ ...speaking, ...change }), key, JSON.stringify(change));
+  }
 });
 
 test("a new engine process starts a fresh timeline revision sequence", () => {

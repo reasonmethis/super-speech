@@ -661,7 +661,10 @@ def test_the_engine_loop_ends_the_wait_only_when_no_speech_is_queued(
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
-        SimpleNamespace(SessionOptions=SimpleNamespace, InferenceSession=lambda *_a, **_k: None),
+        SimpleNamespace(
+            SessionOptions=lambda: SimpleNamespace(add_session_config_entry=lambda *_a: None),
+            InferenceSession=lambda *_a, **_k: None,
+        ),
     )
     monkeypatch.setattr(engine, "warmup", lambda _kokoro: None)
     # The queued speech is still being prepared, so the loop has nothing to play

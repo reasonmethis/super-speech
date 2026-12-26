@@ -36,6 +36,7 @@ otherwise.
   default voice persistence, History loading, and real Alba synthesis
 - `scripts/smoke_installed.mjs` checks the installed executable and bundled
   engine
+- `scripts/measure_speed.mjs` times what a user waits for, without sound
 
 ## Prerequisites
 
@@ -99,6 +100,18 @@ After engine or packaging changes, run the silent engine smoke test:
 npm run resources
 py -3.12 scripts/smoke_engine.py
 ```
+
+To see whether a change makes the app faster or slower, build it and time what a
+user waits for, such as opening the app or replaying a reply:
+
+```powershell
+npm run measure:speed
+```
+
+It drives the real window and engine silently in a temporary runtime with 1,000
+stored replies, and prints the median and every sample in milliseconds. Pass
+`-- --app DIR --engine EXE` to time another build, and alternate between the two
+builds, because other work on the computer changes the numbers.
 
 After changing renderer interactions, status handling, or engine supervision,
 run the Electron pointer test:

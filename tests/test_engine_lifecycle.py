@@ -115,6 +115,32 @@ def test_mutation_claim_does_not_skip_a_locked_earlier_request(
     assert not list(engine.BASE.glob("MUTATION.*.claim"))
 
 
+def test_speech_starts_with_a_short_piece_that_leaves_time_for_the_next() -> None:
+    engine = load_engine("super_speech_engine_piece_growth")
+    first = "The failing check is fixed and pushed."
+    similar = "It was a timing problem in the test itself."
+
+    def lengths(*sentences: str) -> list[int]:
+        return [len(piece.text) for piece in engine.split_text_pieces(" ".join(sentences), 250)]
+
+    assert lengths(first, similar)[0] == len(first)
+    assert lengths("Done.", similar) == [len(f"Done. {similar}")]
+
+    abbreviated = "I read the whole report with Dr. Smith, e.g. the part by J. Doe, yesterday."
+    assert lengths(abbreviated, similar)[0] == len(abbreviated)
+    numbered = "These are the three open points. 1. The build is slow."
+    assert lengths(numbered)[-1] == len("1. The build is slow.")
+    # Real ends of sentences, though they look like the cases above
+    for end in ("It fails at step 4.", "Loading took 40 ms."):
+        for separator in (" ", "\n"):
+            assert max(lengths(separator.join([end] * 60))) <= 250
+
+    pieces = lengths(*[similar] * 20)
+    assert max(pieces) <= 250
+    for index, length in enumerate(pieces[1:], start=1):
+        assert length <= sum(pieces[:index]) + index + pieces[0]
+
+
 def test_split_text_pieces_retains_source_ranges_with_unicode_and_spacing() -> None:
     engine = load_engine("super_speech_engine_piece_ranges")
     text = "First 😀 sentence.\n\nSecond sentence?   Third sentence."
@@ -394,6 +420,9 @@ def test_engine_stream_failure_leaves_current_item_visible_in_stopped_queue(
 
     class FakeSessionOptions:
         intra_op_num_threads = 0
+
+        def add_session_config_entry(self, _key: str, _value: str) -> None:
+            pass
 
     def deliver_one(_kokoro, buf: queue.Queue, state) -> None:
         with state.lock:
@@ -702,7 +731,7 @@ def test_backward_wall_clock_cannot_throttle_or_regress_status(
     current.write_text("Current progress", encoding="utf-8")
     state = engine.State()
     prepare_timeline(engine)
-    monotonic_times = iter([10.0, 10.1, 10.3])
+    monotonic_times = iter([10.0, 10.1, 11.3])
     wall_times = iter([100.0, 80.0])
     monkeypatch.setattr(engine.time, "monotonic", lambda: next(monotonic_times))
     monkeypatch.setattr(engine.time, "time", lambda: next(wall_times))
@@ -1143,7 +1172,7 @@ def test_waiting_mutation_preserves_mid_speechicle_piece_stream(
         )
 
     assert (
-        engine.process_mutation_requests(buffered, state, held_piece.path.name)
+        engine.process_mutation_requests(buffered, state)
         == "queue_changed"
     )
 

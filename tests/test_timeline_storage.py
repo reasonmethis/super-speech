@@ -61,14 +61,14 @@ def test_reserve_uses_only_the_counter_after_preparation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     storage = prepared_storage(tmp_path)
-    real_glob = Path.glob
+    list_speech_files = storage._speech_files
 
-    def reject_archive_scan(path: Path, pattern: str):
-        if path in {storage.paths.history, storage.paths.failed}:
+    def reject_archive_scan(directory: Path) -> list[Path]:
+        if directory in {storage.paths.history, storage.paths.failed}:
             raise AssertionError("steady-state reserve scanned archived storage")
-        return real_glob(path, pattern)
+        return list_speech_files(directory)
 
-    monkeypatch.setattr(Path, "glob", reject_archive_scan)
+    monkeypatch.setattr(storage, "_speech_files", reject_archive_scan)
     monkeypatch.setattr(
         storage,
         "canonical_inventory",
@@ -389,3 +389,67 @@ else:
     assert child.returncode == 0, child.stderr
     assert "timed out waiting for the speech timeline lock" in child.stdout
     assert not list(storage.paths.queue.glob("*.txt"))
+
+
+def test_a_row_is_read_once_and_only_a_complete_one_is_remembered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    storage = prepared_storage(tmp_path)
+    path = storage.reserve("af_heart", None, "Hello", "Codex")
+    read_text = Path.read_text
+    locked = True
+    reads: list[Path] = []
+
+    def count_reads(target: Path, *args, **kwargs) -> str:
+        reads.append(target)
+        if locked and target.parent == storage.paths.sources:
+            raise PermissionError("locked")
+        return read_text(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    expected = {"id": storage.public_id(path), "text": "Hello", "voice": "af_heart"}
+    assert storage.row(path) == (expected, False)
+
+    locked = False
+    row, complete = storage.row(path)
+    assert (row, complete) == ({**expected, "source": "Codex"}, True)
+    row["text"] = "A caller may change its copy"
+    reads.clear()
+    assert storage.row(path) == ({**expected, "source": "Codex"}, True)
+    assert not reads
+
+
+def test_rows_that_left_the_screen_are_forgotten(tmp_path: Path) -> None:
+    storage = prepared_storage(tmp_path)
+    storage.history_snapshot(2)
+    for number in range(5):
+        path = storage.reserve("af_heart", None, f"Reply {number}")
+        storage.row(path)
+        assert storage.archive(path)
+
+    _, shown = storage.history_snapshot(2)
+    assert [item["text"] for item in shown] == ["Reply 4", "Reply 3"]
+    assert {row["text"] for row in storage._rows.values()} == {"Reply 4", "Reply 3"}
+
+
+def test_a_finished_move_succeeds_when_the_queue_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = prepared_storage(tmp_path)
+    path = storage.reserve("af_heart", None, "Reply")
+    storage.history_snapshot(2)
+    execute_plan = storage._execute_plan
+
+    def then_block_the_queue(plan) -> None:
+        execute_plan(plan)
+
+        def blocked(_directory: Path) -> list[Path]:
+            raise PermissionError("busy")
+
+        monkeypatch.setattr(storage, "_speech_files", blocked)
+
+    monkeypatch.setattr(storage, "_execute_plan", then_block_the_queue)
+
+    assert storage.archive(path)
+    assert not path.exists()
+    assert not storage._rows

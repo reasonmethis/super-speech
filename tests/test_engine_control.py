@@ -8,7 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from engine_control import EngineControlServer, LivePlaybackControl
+from engine_control import (
+    EngineControlServer,
+    LivePlaybackControl,
+    send_control_request,
+)
 from engine_test_support import configure_runtime, load_engine
 
 
@@ -282,3 +286,32 @@ def test_live_audio_does_not_wait_for_marker_persistence(
 
     assert not playback.paused
     engine.playback_control.detach(playback)
+
+
+def test_a_command_process_reaches_the_running_engine(tmp_path: Path) -> None:
+    received: list[dict[str, object]] = []
+
+    def handle(payload: dict[str, object]) -> object:
+        if payload != {"command": "wake"}:
+            raise ValueError("invalid engine control request")
+        received.append(payload)
+        return {}
+
+    with pytest.raises(OSError):
+        send_control_request(tmp_path, {"command": "wake"})
+    server = EngineControlServer(tmp_path, 123, handle)
+    server.start()
+    try:
+        send_control_request(tmp_path, {"command": "wake"})
+        assert received == [{"command": "wake"}]
+        with pytest.raises(ValueError):
+            send_control_request(tmp_path, {"command": "unknown to an older engine"})
+        stale_endpoint = (tmp_path / "control.json").read_text(encoding="utf-8")
+    finally:
+        server.stop()
+    (tmp_path / "control.json").write_text(stale_endpoint, encoding="utf-8")
+    with pytest.raises(OSError):
+        send_control_request(tmp_path, {"command": "wake"})
+    (tmp_path / "control.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        send_control_request(tmp_path, {"command": "wake"})

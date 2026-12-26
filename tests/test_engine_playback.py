@@ -1178,6 +1178,9 @@ def test_engine_loop_replays_history_before_the_existing_queue(
     class FakeSessionOptions:
         intra_op_num_threads = 0
 
+        def add_session_config_entry(self, _key: str, _value: str) -> None:
+            pass
+
     fake_sounddevice = SimpleNamespace(
         CallbackStop=FakeCallbackStop,
         OutputStream=FakeOutputStream,
@@ -1366,7 +1369,7 @@ def test_queue_mutation_preserves_the_current_piece_held_before_playback(
     )
 
     assert (
-        engine.process_mutation_requests(queue.Queue(), state, held_path.name)
+        engine.process_mutation_requests(queue.Queue(), state)
         == "queue_changed"
     )
     assert state.claims == {held_path.name: old_generation}
@@ -2081,7 +2084,7 @@ def test_fatal_selection_failure_dominates_skip_during_gap(
     state = engine.State()
     engine.SKIP.touch()
 
-    def fail_selection(_buf, failed_state, _held_chunk_name) -> None:
+    def fail_selection(_buf, failed_state) -> None:
         failed_state.stop.set()
 
     monkeypatch.setattr(engine, "process_mutation_requests", fail_selection)

@@ -856,6 +856,12 @@ try {
     "A queue refresh did not cancel and clean the active drag",
   );
   await page.mouse.up();
+  await waitFor(
+    () => page.locator("#speechicle-list").evaluate((list) =>
+      list.getAnimations({ subtree: true }).every(({ id }) => id !== "queue-reorder")
+    ),
+    "The rows did not return to their places after the canceled drag",
+  );
   await assertDragClean(page);
   assert.equal(
     await page.locator(`[data-item-id="${secondId}"].is-waiting`).count(),
@@ -1276,7 +1282,20 @@ try {
     playbackBeforeHistoryGesture.current?.id,
     "A single speechicle click started playback",
   );
-  await historyPlay.click();
+  // Collapsing must not pull the text away before a possible second click on its last line
+  const lastLine = await historyPlay.locator("p").evaluate((text) => {
+    text.scrollIntoView({ block: "center" });
+    const bounds = text.getBoundingClientRect();
+    return { x: bounds.left + 40, y: bounds.bottom - 5 };
+  });
+  await page.mouse.click(lastLine.x, lastLine.y);
+  assert(
+    await historyPlay.evaluate(
+      (content, { x, y }) => content.contains(document.elementFromPoint(x, y)),
+      lastLine,
+    ),
+    "The second click of a double-click on the last line would miss the text",
+  );
   await waitFor(
     async () => await page.locator(`[data-item-id="${secondId}"].is-expanded`).count() === 0,
     "A second single click did not collapse the speechicle",

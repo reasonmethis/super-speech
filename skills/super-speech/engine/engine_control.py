@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import secrets
+import socket
 import threading
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from control_http import ControlHttpServer
 
 CONTROL_ENDPOINT_FILENAME = "control.json"
 CONTROL_PROTOCOL_VERSION = 1
-MAX_REQUEST_BYTES = 16 * 1024 * 1024
 
 ControlHandler = Callable[[dict[str, object]], object]
 PlaybackState = Literal["idle", "paused", "playing"]
@@ -118,60 +119,28 @@ class LivePlaybackControl:
         return "paused" if paused else "playing"
 
 
-class _ControlHttpServer(ThreadingHTTPServer):
-    daemon_threads = True
+def send_control_request(base: Path, payload: dict[str, object]) -> None:
+    """Send one request to the running engine without waiting for its work.
 
-    token: str
-    control_handler: ControlHandler
-
-
-class _ControlRequestHandler(BaseHTTPRequestHandler):
-    server: _ControlHttpServer
-
-    def do_POST(self) -> None:
-        if self.path != "/v1/control":
-            self._send(404, {"error": "unknown engine control endpoint"})
-            return
-        supplied_token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-        if not hmac.compare_digest(supplied_token, self.server.token):
-            self._send(401, {"error": "invalid engine control token"})
-            return
-        try:
-            content_length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            content_length = 0
-        if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
-            self._send(400, {"error": "invalid engine control request size"})
-            return
-        try:
-            payload = json.loads(self.rfile.read(content_length))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self._send(400, {"error": "invalid engine control JSON"})
-            return
-        if not isinstance(payload, dict):
-            self._send(400, {"error": "invalid engine control request"})
-            return
-        try:
-            result = self.server.control_handler(payload)
-        except ValueError as error:
-            self._send(400, {"error": str(error)})
-            return
-        except RuntimeError as error:
-            self._send(409, {"error": str(error)})
-            return
-        self._send(200, {"result": result})
-
-    def log_message(self, _format: str, *_args: object) -> None:
-        return
-
-    def _send(self, status: int, payload: dict[str, object]) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+    Raises OSError when nothing listens and ValueError when the endpoint file or
+    the answer is not usable.
+    """
+    endpoint = json.loads((base / CONTROL_ENDPOINT_FILENAME).read_text(encoding="utf-8"))
+    if not isinstance(endpoint, dict) or type(endpoint.get("port")) is not int:
+        raise ValueError("invalid engine control endpoint")
+    body = json.dumps(payload).encode("utf-8")
+    # A bare socket, because loading an HTTP client would take longer than the request
+    with socket.create_connection(("127.0.0.1", endpoint["port"]), timeout=1) as connection:
+        connection.sendall(
+            b"POST /v1/control HTTP/1.0\r\n"
+            + f"Authorization: Bearer {endpoint.get('token')}\r\n".encode()
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        with connection.makefile("rb") as answer:
+            status_line = answer.readline().split()
+    if status_line[1:2] != [b"200"]:
+        raise ValueError("engine refused the control request")
 
 
 class EngineControlServer:
@@ -186,13 +155,16 @@ class EngineControlServer:
         self.endpoint_path = base / CONTROL_ENDPOINT_FILENAME
         self.engine_pid = engine_pid
         self.control_handler = control_handler
-        self._server: _ControlHttpServer | None = None
+        self._server: ControlHttpServer | None = None
 
     def start(self) -> None:
         if self._server is not None:
             raise RuntimeError("engine control server is already running")
+        # Only the engine process serves requests, so agent commands skip this import
+        from control_http import ControlHttpServer, ControlRequestHandler
+
         token = secrets.token_hex(32)
-        server = _ControlHttpServer(("127.0.0.1", 0), _ControlRequestHandler)
+        server = ControlHttpServer(("127.0.0.1", 0), ControlRequestHandler)
         server.token = token
         server.control_handler = self.control_handler
         threading.Thread(
